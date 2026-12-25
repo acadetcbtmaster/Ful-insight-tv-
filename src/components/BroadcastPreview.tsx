@@ -21,6 +21,9 @@ export type PreviewMode = 'design' | 'output';
 interface BroadcastPreviewProps {
   config: BroadcastConfig;
   video: VideoMetadata | null;
+  localPreviewUrl?: string | null;
+  uploading?: boolean;
+  uploadProgress?: number;
   logoPreviewUrl: string | null;
   logoAspect?: number;
   previewMode: PreviewMode;
@@ -31,6 +34,9 @@ interface BroadcastPreviewProps {
 export function BroadcastPreview({
   config,
   video,
+  localPreviewUrl = null,
+  uploading = false,
+  uploadProgress = 0,
   logoPreviewUrl,
   logoAspect,
   previewMode,
@@ -44,7 +50,9 @@ export function BroadcastPreview({
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
-  const [videoPlaybackError, setVideoPlaybackError] = useState(false);
+  const [localDurationSec, setLocalDurationSec] = useState(0);
+  const [localPlaybackFailed, setLocalPlaybackFailed] = useState(false);
+  const [serverPlaybackError, setServerPlaybackError] = useState(false);
 
   const activeLogoUrl = logoPreviewUrl || DEFAULT_LOGO_URL;
   const activeLogoAspect = logoPreviewUrl ? (logoAspect ?? 1) : DEFAULT_LOGO_ASPECT;
@@ -56,11 +64,31 @@ export function BroadcastPreview({
     [config, activeLogoAspect]
   );
 
+  // Reset local decode failure ONLY when user picks a brand new local file
   useEffect(() => {
-    setVideoPlaybackError(false);
+    setLocalPlaybackFailed(false);
+    setServerPlaybackError(false);
     setIsPlaying(false);
     setCurrentTime(0);
+    setLocalDurationSec(0);
+  }, [localPreviewUrl]);
+
+  // Reset server error when the server switches to a freshly ready proxy URL
+  useEffect(() => {
+    setServerPlaybackError(false);
   }, [video?.previewUrl]);
+
+  const useLocal = Boolean(localPreviewUrl && !localPlaybackFailed);
+  const activePreviewSrc = useLocal
+    ? localPreviewUrl
+    : video?.proxyStatus === 'generating'
+      ? null
+      : video?.previewUrl ?? null;
+  const effectiveDurationSec =
+    video && video.durationSec > 0 ? video.durationSec : Math.max(0, localDurationSec);
+  const isWaitingForProxy = Boolean(!useLocal && video && video.proxyStatus === 'generating');
+  const isWaitingForUnsupportedUpload = Boolean(localPlaybackFailed && !video && uploading);
+  const hasAnyVideo = Boolean(localPreviewUrl || video);
 
   // Measure live stage width accurately so ticker text scales identically to the rendered MP4
   useEffect(() => {
@@ -146,7 +174,7 @@ export function BroadcastPreview({
 
   const togglePlay = () => {
     const el = videoRef.current;
-    if (!el || videoPlaybackError) return;
+    if (!el || (!useLocal && serverPlaybackError)) return;
     if (el.paused) {
       void el.play().catch(() => {});
       if (bgVideoRef.current) {
@@ -241,8 +269,23 @@ export function BroadcastPreview({
           ) : (
             <>
               <div className="absolute overflow-hidden" style={videoBoxStyle}>
-                {video ? (
-                  video.proxyStatus === 'generating' ? (
+                {hasAnyVideo ? (
+                  isWaitingForUnsupportedUpload ? (
+                    <div
+                      className="w-full h-full flex flex-col items-center justify-center text-center px-6"
+                      style={{ backgroundColor: frameBgColor }}
+                    >
+                      <Loader2 className="w-7 h-7 text-white/80 animate-spin mb-2.5" />
+                      <p className="text-sm font-bold text-white/90">
+                        Uploading video to prepare browser preview…
+                      </p>
+                      <p className="text-xs text-white/60 mt-1 tabular-nums">
+                        {uploadProgress < 100
+                          ? `${uploadProgress}% transferred · This format needs a quick preview conversion`
+                          : 'Finalizing upload and converting preview…'}
+                      </p>
+                    </div>
+                  ) : isWaitingForProxy ? (
                     <div
                       className="w-full h-full flex flex-col items-center justify-center text-center px-6"
                       style={{ backgroundColor: frameBgColor }}
@@ -255,7 +298,7 @@ export function BroadcastPreview({
                         You can generate your MP4 right away — export always uses your full original video quality.
                       </p>
                     </div>
-                  ) : videoPlaybackError ? (
+                  ) : !activePreviewSrc || (!useLocal && serverPlaybackError) ? (
                     <div
                       className="w-full h-full flex flex-col items-center justify-center text-center px-6"
                       style={{ backgroundColor: frameBgColor }}
@@ -272,25 +315,35 @@ export function BroadcastPreview({
                       {config.videoFit === 'fit-blur' && (
                         <video
                           ref={bgVideoRef}
-                          key={`bg-${video.previewUrl}`}
-                          src={video.previewUrl}
+                          key={`bg-${activePreviewSrc}`}
+                          src={activePreviewSrc}
                           muted
                           loop
                           playsInline
-                          preload="metadata"
+                          preload={useLocal ? 'auto' : 'metadata'}
                           aria-hidden="true"
                           className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-75 pointer-events-none"
                         />
                       )}
                       <video
                         ref={videoRef}
-                        key={video.previewUrl}
-                        src={video.previewUrl}
+                        key={activePreviewSrc}
+                        src={activePreviewSrc}
                         muted={isMuted}
                         loop
                         playsInline
-                        preload="metadata"
-                        onError={() => setVideoPlaybackError(true)}
+                        preload={useLocal ? 'auto' : 'metadata'}
+                        onLoadedMetadata={(e) => {
+                          const d = e.currentTarget.duration;
+                          if (Number.isFinite(d) && d > 0) setLocalDurationSec(d);
+                        }}
+                        onError={() => {
+                          if (useLocal) {
+                            setLocalPlaybackFailed(true);
+                          } else {
+                            setServerPlaybackError(true);
+                          }
+                        }}
                         onTimeUpdate={(e) => {
                           const t = e.currentTarget.currentTime;
                           setCurrentTime(t);
@@ -378,40 +431,58 @@ export function BroadcastPreview({
           )}
         </div>
 
-        {!showRendered && video && !videoPlaybackError && video.proxyStatus !== 'generating' && (
-          <div className="mt-4 w-full max-w-2xl flex items-center gap-3 px-3 py-2 rounded-lg bg-white/8 border border-white/10">
-            <button
-              type="button"
-              onClick={togglePlay}
-              aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
-              className="w-8 h-8 rounded-md bg-white/12 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
-            >
-              {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
-            </button>
-            <span className="text-[11px] font-mono text-white/80 tabular-nums w-10 shrink-0">
-              {formatDuration(currentTime)}
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={Math.max(1, video.durationSec)}
-              step={0.1}
-              value={Math.min(currentTime, video.durationSec)}
-              onChange={handleSeek}
-              aria-label="Preview timeline"
-              className="flex-1 accent-[#B58A5A] cursor-pointer h-1.5"
-            />
-            <span className="text-[11px] font-mono text-white/60 tabular-nums w-10 text-right shrink-0">
-              {formatDuration(video.durationSec)}
-            </span>
-            <button
-              type="button"
-              onClick={toggleMute}
-              aria-label={isMuted ? 'Unmute preview' : 'Mute preview'}
-              className="w-8 h-8 rounded-md bg-white/12 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
-            >
-              {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-            </button>
+        {!showRendered && activePreviewSrc && !isWaitingForProxy && !isWaitingForUnsupportedUpload && (useLocal || !serverPlaybackError) && (
+          <div className="mt-4 w-full max-w-2xl space-y-2">
+            <div className="flex items-center gap-3 px-3 py-2 rounded-lg bg-white/8 border border-white/10">
+              <button
+                type="button"
+                onClick={togglePlay}
+                aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
+                className="w-8 h-8 rounded-md bg-white/12 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              >
+                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+              </button>
+              <span className="text-[11px] font-mono text-white/80 tabular-nums w-10 shrink-0">
+                {formatDuration(currentTime)}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, effectiveDurationSec)}
+                step={0.1}
+                value={Math.min(currentTime, Math.max(1, effectiveDurationSec))}
+                onChange={handleSeek}
+                aria-label="Preview timeline"
+                className="flex-1 accent-[#B58A5A] cursor-pointer h-1.5"
+              />
+              <span className="text-[11px] font-mono text-white/60 tabular-nums w-10 text-right shrink-0">
+                {formatDuration(effectiveDurationSec)}
+              </span>
+              <button
+                type="button"
+                onClick={toggleMute}
+                aria-label={isMuted ? 'Unmute preview' : 'Mute preview'}
+                className="w-8 h-8 rounded-md bg-white/12 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              >
+                {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
+            </div>
+            {uploading && (
+              <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-md bg-[#176B68]/25 border border-[#176B68]/45">
+                <Loader2 className="w-3.5 h-3.5 text-[#F4E7D4] animate-spin shrink-0" />
+                <span className="text-[11px] font-medium text-white/90 whitespace-nowrap tabular-nums">
+                  {uploadProgress < 100
+                    ? `Uploading in background · ${uploadProgress}%`
+                    : 'Saving & checking video for export…'}
+                </span>
+                <div className="flex-1 h-1.5 bg-white/15 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-[#B58A5A] transition-[width] duration-150 ease-out"
+                    style={{ width: `${Math.max(5, uploadProgress)}%` }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

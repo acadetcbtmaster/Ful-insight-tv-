@@ -45,6 +45,7 @@ interface StudioSectionEditorProps {
   activeSection: StudioSectionId;
   config: BroadcastConfig;
   video: VideoMetadata | null;
+  localPreviewUrl?: string | null;
   uploading: boolean;
   uploadProgress: number;
   uploadError: string | null;
@@ -157,6 +158,7 @@ export function StudioSectionEditor({
   activeSection,
   config,
   video,
+  localPreviewUrl,
   uploading,
   uploadProgress,
   uploadError,
@@ -265,6 +267,7 @@ export function StudioSectionEditor({
           <UploadPanel
             embedded
             video={video}
+            localPreviewUrl={localPreviewUrl}
             uploading={uploading}
             uploadProgress={uploadProgress}
             uploadError={uploadError}

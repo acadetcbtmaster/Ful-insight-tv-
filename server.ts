@@ -357,6 +357,7 @@ function streamVideoWithRanges(req: Request, res: Response, filePath: string, co
   const fileSize = stat.size;
   const range = req.headers.range;
   res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
   res.setHeader('X-Content-Type-Options', 'nosniff');
 
   if (range) {

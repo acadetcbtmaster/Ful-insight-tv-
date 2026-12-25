@@ -5,6 +5,7 @@ import { formatBytes, formatDuration, type VideoMetadata } from '../shared/broad
 interface UploadPanelProps {
   embedded?: boolean;
   video: VideoMetadata | null;
+  localPreviewUrl?: string | null;
   uploading: boolean;
   uploadProgress: number;
   uploadError: string | null;
@@ -17,6 +18,7 @@ interface UploadPanelProps {
 export function UploadPanel({
   embedded = false,
   video,
+  localPreviewUrl = null,
   uploading,
   uploadProgress,
   uploadError,
@@ -94,16 +96,32 @@ export function UploadPanel({
       />
 
       {uploading ? (
-        <div className="border border-[#C6D4D4] bg-[#F7F9F9] rounded-lg px-4 py-6 text-center">
-          <p className="text-sm font-semibold text-[#0B3433]">
-            Uploading and inspecting video…
-          </p>
-          <p className="text-xs text-[#546B70] mt-1 tabular-nums">
-            {uploadProgress < 100
-              ? `Transferring file · ${uploadProgress}%`
-              : 'Analyzing codecs, rotation, color, duration, and audio'}
-          </p>
-          <div className="mt-4 h-2 w-full bg-[#DCE6E6] rounded-full overflow-hidden">
+        <div className="border border-[#C6D4D4] bg-[#F7F9F9] rounded-lg p-4">
+          <div className="flex items-center gap-3">
+            {localPreviewUrl && (
+              <div className="w-20 h-14 bg-[#071F24] rounded-md overflow-hidden shrink-0 border border-[#C6D4D4]">
+                <video
+                  key={`up-${localPreviewUrl}`}
+                  src={localPreviewUrl}
+                  muted
+                  playsInline
+                  preload="metadata"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-[#0B3433]">
+                Preview ready · Uploading for export…
+              </p>
+              <p className="text-xs text-[#546B70] mt-0.5 tabular-nums">
+                {uploadProgress < 100
+                  ? `You can start editing now · ${uploadProgress}% transferred`
+                  : 'Finishing quick codec & audio check…'}
+              </p>
+            </div>
+          </div>
+          <div className="mt-3 h-2 w-full bg-[#DCE6E6] rounded-full overflow-hidden">
             <div
               className="h-full bg-[#176B68] transition-[width] duration-150 ease-out"
               style={{ width: `${Math.max(4, uploadProgress)}%` }}
@@ -114,12 +132,12 @@ export function UploadPanel({
         <div className="border border-[#D4DFDF] bg-[#F7F9F9] rounded-lg overflow-hidden">
           <div className="flex items-start gap-3.5 p-3.5">
             <div className="w-24 h-16 bg-[#071F24] rounded-md overflow-hidden shrink-0 border border-[#C6D4D4] flex items-center justify-center">
-              {video.proxyStatus === 'generating' ? (
+              {!localPreviewUrl && video.proxyStatus === 'generating' ? (
                 <Loader2 className="w-5 h-5 text-white/75 animate-spin" />
               ) : (
                 <video
-                  key={video.previewUrl}
-                  src={video.previewUrl}
+                  key={localPreviewUrl || video.previewUrl}
+                  src={localPreviewUrl || video.previewUrl}
                   muted
                   playsInline
                   preload="metadata"

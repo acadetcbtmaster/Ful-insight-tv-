@@ -69,6 +69,7 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<StudioSectionId>('media');
   const [maxVideoBytes, setMaxVideoBytes] = useState<number>(500 * 1024 * 1024);
   const [video, setVideo] = useState<VideoMetadata | null>(null);
+  const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -86,6 +87,22 @@ export default function App() {
 
   const pollTimerRef = useRef<number | null>(null);
   const proxyPollRef = useRef<number | null>(null);
+  const localBlobRef = useRef<string | null>(null);
+
+  const clearLocalPreview = useCallback(() => {
+    if (localBlobRef.current) {
+      URL.revokeObjectURL(localBlobRef.current);
+      localBlobRef.current = null;
+    }
+    setLocalPreviewUrl(null);
+  }, []);
+
+  useEffect(() => () => {
+    if (localBlobRef.current) {
+      URL.revokeObjectURL(localBlobRef.current);
+      localBlobRef.current = null;
+    }
+  }, []);
 
   const isRendering =
     startingJob ||
@@ -126,7 +143,7 @@ export default function App() {
     if (!video || video.proxyStatus !== 'generating') return;
 
     const targetId = video.videoId;
-    proxyPollRef.current = window.setInterval(async () => {
+    const pollProxy = async () => {
       try {
         const res = await fetch(`/api/upload/${targetId}`);
         if (!res.ok) return;
@@ -139,7 +156,11 @@ export default function App() {
       } catch {
         // Retry next interval
       }
-    }, 1500);
+    };
+
+    proxyPollRef.current = window.setInterval(() => {
+      void pollProxy();
+    }, 600);
 
     return () => {
       if (proxyPollRef.current !== null) {
@@ -218,6 +239,21 @@ export default function App() {
 
   const handleSelectVideo = useCallback(
     (file: File) => {
+      // Immediately create a local blob URL so the user sees & can edit the video with ZERO wait
+      if (localBlobRef.current) {
+        URL.revokeObjectURL(localBlobRef.current);
+        localBlobRef.current = null;
+      }
+      let nextBlobUrl: string | null = null;
+      try {
+        nextBlobUrl = URL.createObjectURL(file);
+        localBlobRef.current = nextBlobUrl;
+      } catch {
+        nextBlobUrl = null;
+      }
+      setLocalPreviewUrl(nextBlobUrl);
+      setPreviewMode('design');
+      setJob(null);
       setUploadError(null);
       setRenderError(null);
       setUploading(true);
@@ -249,24 +285,28 @@ export default function App() {
             setPreviewMode('design');
             setUploadProgress(100);
           } else {
+            clearLocalPreview();
             setUploadError(payload.error || 'Could not upload the selected video file.');
           }
         } catch {
+          clearLocalPreview();
           setUploadError('Server returned an unexpected response during upload.');
         }
       };
 
       xhr.onerror = () => {
         setUploading(false);
+        clearLocalPreview();
         setUploadError('Upload failed due to a network error. Please try again.');
       };
 
       xhr.send(formData);
     },
-    [video]
+    [clearLocalPreview, video]
   );
 
   const handleRemoveVideo = useCallback(() => {
+    clearLocalPreview();
     if (!video) return;
     const id = video.videoId;
     stopPolling();
@@ -277,7 +317,7 @@ export default function App() {
     setUploadProgress(0);
     setPreviewMode('design');
     void fetch(`/api/upload/${id}`, { method: 'DELETE' }).catch(() => {});
-  }, [stopPolling, video]);
+  }, [clearLocalPreview, stopPolling, video]);
 
   const handleUploadLogo = useCallback(
     async (file: File) => {
@@ -441,6 +481,7 @@ export default function App() {
             activeSection={activeSection}
             config={config}
             video={video}
+            localPreviewUrl={localPreviewUrl}
             uploading={uploading}
             uploadProgress={uploadProgress}
             uploadError={uploadError}
@@ -463,6 +504,9 @@ export default function App() {
             <BroadcastPreview
               config={config}
               video={video}
+              localPreviewUrl={localPreviewUrl}
+              uploading={uploading}
+              uploadProgress={uploadProgress}
               logoPreviewUrl={logoPreviewUrl}
               logoAspect={logoAspect}
               previewMode={previewMode}

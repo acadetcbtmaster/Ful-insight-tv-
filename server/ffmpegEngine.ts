@@ -81,7 +81,7 @@ function scanPacketDuration(filePath: string): Promise<number | null> {
     const timer = setTimeout(() => {
       if (!proc.killed) proc.kill('SIGKILL');
       resolve(null);
-    }, 15_000);
+    }, 8_000);
 
     proc.stdout.on('data', (chunk) => {
       stdout += chunk.toString();
@@ -142,6 +142,8 @@ export function probeVideo(filePath: string): Promise<ProbeResult> {
   return new Promise((resolve, reject) => {
     const args = [
       '-v', 'error',
+      '-analyzeduration', '5M',
+      '-probesize', '10M',
       '-print_format', 'json',
       '-show_format',
       '-show_streams',
@@ -266,17 +268,20 @@ export function generatePreviewProxy(sourcePath: string, proxyPath: string, hasA
     const tmpPath = `${proxyPath}.part.mp4`;
     const args: string[] = [
       '-y',
+      '-threads', '0',
       '-i', sourcePath,
       '-map', '0:v:0',
-      '-vf', "scale='min(960,iw)':'min(960,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
+      '-vf', "scale='min(640,iw)':'min(640,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
       '-c:v', 'libx264',
       '-preset', 'ultrafast',
-      '-crf', '27',
+      '-tune', 'zerolatency',
+      '-crf', '28',
+      '-g', '30',
       '-pix_fmt', 'yuv420p',
       '-movflags', '+faststart',
     ];
     if (hasAudio) {
-      args.push('-map', '0:a:0?', '-c:a', 'aac', '-b:a', '96k', '-ar', '44100', '-ac', '2');
+      args.push('-map', '0:a:0?', '-c:a', 'aac', '-b:a', '64k', '-ar', '44100', '-ac', '2');
     } else {
       args.push('-an');
     }
