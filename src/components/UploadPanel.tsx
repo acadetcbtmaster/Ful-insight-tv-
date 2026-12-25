@@ -3,6 +3,7 @@ import { Film, UploadCloud, RefreshCw, Trash2, AlertCircle, Volume2, VolumeX, Lo
 import { formatBytes, formatDuration, type VideoMetadata } from '../shared/broadcast';
 
 interface UploadPanelProps {
+  embedded?: boolean;
   video: VideoMetadata | null;
   uploading: boolean;
   uploadProgress: number;
@@ -14,6 +15,7 @@ interface UploadPanelProps {
 }
 
 export function UploadPanel({
+  embedded = false,
   video,
   uploading,
   uploadProgress,
@@ -45,14 +47,16 @@ export function UploadPanel({
     <section
       id="upload"
       aria-label="Video Upload"
-      className="bg-white border border-[#D4DFDF] rounded-xl p-5"
+      className={embedded ? '' : 'bg-white border border-[#D4DFDF] rounded-xl p-5'}
     >
       <div className="flex items-center justify-between gap-3 mb-4">
         <div>
-          <h2 className="text-[15px] font-bold text-[#0D2024] tracking-tight">
-            Source Video
-          </h2>
-          <p className="text-xs text-[#546B70] mt-0.5">
+          {!embedded && (
+            <h2 className="text-[15px] font-bold text-[#0D2024] tracking-tight">
+              Source Video
+            </h2>
+          )}
+          <p className={`text-xs text-[#546B70] ${embedded ? '' : 'mt-0.5'}`}>
             MP4, MOV, MKV, AVI, WebM, 3GP, WMV, FLV, TS, MPG · Max {maxLabel}
           </p>
         </div>

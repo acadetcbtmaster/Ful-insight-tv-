@@ -3,14 +3,17 @@ import { Clapperboard } from 'lucide-react';
 import {
   DEFAULT_BROADCAST_CONFIG,
   DEFAULT_LOGO_ASPECT,
+  DEFAULT_LOGO_URL,
   type BroadcastConfig,
   type RenderJobInfo,
   type VideoMetadata,
 } from './shared/broadcast';
-import { UploadPanel } from './components/UploadPanel';
-import { CustomizationPanel } from './components/CustomizationPanel';
 import { BroadcastPreview, type PreviewMode } from './components/BroadcastPreview';
 import { RenderBar } from './components/RenderBar';
+import { StudioSidebar, type StudioSectionId } from './components/StudioSidebar';
+import { StudioSectionEditor } from './components/StudioSectionEditor';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 const DRAFT_STORAGE_KEY = 'ful-insight-tv-studio-config-v4';
 
@@ -31,6 +34,7 @@ function loadSavedConfig(): BroadcastConfig {
 
 export default function App() {
   const [config, setConfig] = useState<BroadcastConfig>(() => loadSavedConfig());
+  const [activeSection, setActiveSection] = useState<StudioSectionId>('media');
   const [maxVideoBytes, setMaxVideoBytes] = useState<number>(500 * 1024 * 1024);
   const [video, setVideo] = useState<VideoMetadata | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -57,7 +61,6 @@ export default function App() {
     job?.status === 'rendering_graphics' ||
     job?.status === 'encoding';
 
-  // Fetch real server upload limits and recent persisted exports on boot
   const fetchRecentJobs = useCallback(async () => {
     try {
       const res = await fetch('/api/jobs');
@@ -83,7 +86,6 @@ export default function App() {
     void fetchRecentJobs();
   }, [fetchRecentJobs]);
 
-  // Poll video proxy status when non-native codecs/containers are generating a browser preview proxy
   useEffect(() => {
     if (proxyPollRef.current !== null) {
       window.clearInterval(proxyPollRef.current);
@@ -352,89 +354,79 @@ export default function App() {
       void handleGenerate();
       document.getElementById('export')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } else {
-      document.getElementById('upload')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setActiveSection('media');
+      document.getElementById('studio-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   };
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F2F5F5] text-[#0D2024]">
-      <header className="bg-[#071F24] border-b border-[#B58A5A]/35">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
-          <a
-            href="#top"
-            className="text-lg font-extrabold tracking-tight text-white font-display whitespace-nowrap shrink-0"
-          >
-            FUL Insight <span className="text-[#B58A5A]">TV</span>
+      {/* Sticky Broadcast Studio Header */}
+      <header className="sticky top-0 z-30 bg-[#071F24] border-b border-[#B58A5A]/35">
+        <div className="max-w-[1560px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+          <a href="#top" className="flex items-center gap-3 min-w-0 shrink-0">
+            <img
+              src={DEFAULT_LOGO_URL}
+              alt="FUL Insight TV"
+              className="h-7 sm:h-8 w-auto object-contain shrink-0"
+            />
+            <span className="hidden sm:inline-block h-5 w-px bg-white/15 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline text-xs font-semibold tracking-wide text-white/75 whitespace-nowrap">
+              Frame Video Studio
+            </span>
           </a>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-white/75">
-            <a href="#upload" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
-              Upload
-            </a>
-            <a href="#customize" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
-              Customize
-            </a>
-            <a href="#preview" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
-              Preview
-            </a>
-            <a href="#export" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
-              Export
-            </a>
-          </nav>
-
-          <button
-            type="button"
-            disabled={isRendering}
-            onClick={handleHeaderAction}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#176B68] hover:bg-[#1E827E] border border-[#B58A5A]/45 rounded-lg transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <Clapperboard className="w-3.5 h-3.5" />
-            {video ? 'Generate Video' : 'Upload Video'}
-          </button>
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            <PWAInstallButton variant="header" />
+            <button
+              type="button"
+              disabled={isRendering}
+              onClick={handleHeaderAction}
+              className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs font-bold text-white bg-[#176B68] hover:bg-[#1E827E] border border-[#B58A5A]/45 rounded-lg transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Clapperboard className="w-3.5 h-3.5" />
+              {video ? 'Generate Video' : 'Upload Video'}
+            </button>
+          </div>
         </div>
       </header>
 
-      <main id="top" className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        <div className="mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-2">
-          <div>
-            <h1 className="text-2xl sm:text-[28px] font-extrabold tracking-tight text-[#0D2024] font-display">
-              FUL Insight TV Frame Video Engine
-            </h1>
-            <p className="text-sm text-[#546B70] mt-1">
-              Powered by MenMex Digital Solution Team · General, Episode &amp; Breaking News broadcast MP4 exports
-            </p>
-          </div>
-          <div className="text-xs text-[#546B70] tabular-nums whitespace-nowrap">
-            H.264 MP4 · AAC Audio{config.showWhatsapp && config.whatsappNumber ? ` · WhatsApp ${config.whatsappNumber}` : ''}
-          </div>
-        </div>
+      {/* Main 3-Column Categorized Studio Workstation */}
+      <main id="top" className="flex-1 w-full max-w-[1560px] mx-auto px-4 sm:px-6 lg:px-8 py-5 lg:py-6">
+        <div className="grid grid-cols-1 lg:grid-cols-[196px_minmax(340px,430px)_minmax(0,1fr)] gap-5 items-start">
+          {/* Column 1: Dedicated Category Navigation Rail */}
+          <StudioSidebar
+            activeSection={activeSection}
+            hasVideo={Boolean(video)}
+            onSelect={(sec) => {
+              setActiveSection(sec);
+            }}
+          />
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-5 xl:col-span-4 space-y-5">
-            <UploadPanel
-              video={video}
-              uploading={uploading}
-              uploadProgress={uploadProgress}
-              uploadError={uploadError}
-              maxVideoBytes={maxVideoBytes}
-              disabled={isRendering}
-              onSelectFile={handleSelectVideo}
-              onRemoveVideo={handleRemoveVideo}
-            />
+          {/* Column 2: Focused Editor Panel for the Active Category */}
+          <StudioSectionEditor
+            activeSection={activeSection}
+            config={config}
+            video={video}
+            uploading={uploading}
+            uploadProgress={uploadProgress}
+            uploadError={uploadError}
+            maxVideoBytes={maxVideoBytes}
+            isRendering={isRendering}
+            logoPreviewUrl={logoPreviewUrl}
+            logoUploading={logoUploading}
+            logoError={logoError}
+            onSelectSection={setActiveSection}
+            onChange={handleConfigChange}
+            onSelectVideo={handleSelectVideo}
+            onRemoveVideo={handleRemoveVideo}
+            onUploadLogo={handleUploadLogo}
+            onRemoveLogo={handleRemoveLogo}
+            onResetDefaults={handleResetDefaults}
+          />
 
-            <CustomizationPanel
-              config={config}
-              logoPreviewUrl={logoPreviewUrl}
-              logoUploading={logoUploading}
-              logoError={logoError}
-              onChange={handleConfigChange}
-              onUploadLogo={handleUploadLogo}
-              onRemoveLogo={handleRemoveLogo}
-              onResetDefaults={handleResetDefaults}
-            />
-          </div>
-
-          <div className="lg:col-span-7 xl:col-span-8 space-y-5 lg:sticky lg:top-6">
+          {/* Column 3: Expansive Broadcast Monitor & Export Dock */}
+          <div className="space-y-5 lg:sticky lg:top-[84px]">
             <BroadcastPreview
               config={config}
               video={video}
@@ -461,12 +453,14 @@ export default function App() {
         </div>
       </main>
 
-      <footer className="mt-10 border-t border-[#D4DFDF] bg-white">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#546B70]">
+      <footer className="mt-8 border-t border-[#D4DFDF] bg-white">
+        <div className="max-w-[1560px] mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#546B70]">
           <span>FUL Insight TV Frame Video Engine</span>
           <span>Powered by MenMex Digital Solution Team</span>
         </div>
       </footer>
+
+      <OfflineIndicator />
     </div>
   );
 }
