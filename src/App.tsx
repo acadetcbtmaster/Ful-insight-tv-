@@ -4,8 +4,10 @@ import {
   DEFAULT_BROADCAST_CONFIG,
   DEFAULT_LOGO_ASPECT,
   DEFAULT_LOGO_URL,
+  DEFAULT_SOCIAL_LINKS,
   type BroadcastConfig,
   type RenderJobInfo,
+  type SocialLinkItem,
   type VideoMetadata,
 } from './shared/broadcast';
 import { BroadcastPreview, type PreviewMode } from './components/BroadcastPreview';
@@ -15,20 +17,50 @@ import { StudioSectionEditor } from './components/StudioSectionEditor';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
-const DRAFT_STORAGE_KEY = 'ful-insight-tv-studio-config-v4';
+const DRAFT_STORAGE_KEY = 'ful-insight-tv-studio-config-v5';
 
 function loadSavedConfig(): BroadcastConfig {
   try {
-    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_BROADCAST_CONFIG };
+    const raw =
+      window.localStorage.getItem(DRAFT_STORAGE_KEY) ||
+      window.localStorage.getItem('ful-insight-tv-studio-config-v4');
+    if (!raw) {
+      return {
+        ...DEFAULT_BROADCAST_CONFIG,
+        socialLinks: DEFAULT_SOCIAL_LINKS.map((item) => ({ ...item })),
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<BroadcastConfig>;
+    const hydratedLinks: SocialLinkItem[] =
+      Array.isArray(parsed.socialLinks) && parsed.socialLinks.length > 0
+        ? parsed.socialLinks
+        : DEFAULT_SOCIAL_LINKS.map((item) =>
+            item.platform === 'whatsapp'
+              ? {
+                  ...item,
+                  handle:
+                    typeof parsed.whatsappNumber === 'string'
+                      ? parsed.whatsappNumber
+                      : DEFAULT_BROADCAST_CONFIG.whatsappNumber,
+                  enabled: Boolean(parsed.showWhatsapp),
+                }
+              : { ...item }
+          );
     return {
       ...DEFAULT_BROADCAST_CONFIG,
       ...parsed,
+      contactScale:
+        typeof parsed.contactScale === 'number' && Number.isFinite(parsed.contactScale)
+          ? Math.min(1.8, Math.max(0.8, parsed.contactScale))
+          : DEFAULT_BROADCAST_CONFIG.contactScale,
+      socialLinks: hydratedLinks,
       logoId: null,
     };
   } catch {
-    return { ...DEFAULT_BROADCAST_CONFIG };
+    return {
+      ...DEFAULT_BROADCAST_CONFIG,
+      socialLinks: DEFAULT_SOCIAL_LINKS.map((item) => ({ ...item })),
+    };
   }
 }
 
@@ -179,6 +211,7 @@ export default function App() {
   const handleResetDefaults = useCallback(() => {
     setConfig((prev) => ({
       ...DEFAULT_BROADCAST_CONFIG,
+      socialLinks: DEFAULT_SOCIAL_LINKS.map((item) => ({ ...item })),
       logoId: prev.logoId,
     }));
   }, []);

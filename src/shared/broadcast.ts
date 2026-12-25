@@ -9,6 +9,14 @@ export type TickerSpeedId = 'slow' | 'normal' | 'fast';
 export type OutputQualityId = 'hd-720' | 'fhd-1080' | 'broadcast-max';
 export type TargetFpsId = 'source' | '30' | '60';
 export type AudioModeId = 'original' | 'normalize' | 'mute';
+export type SocialPlatformId = 'whatsapp' | 'instagram' | 'facebook' | 'youtube' | 'tiktok' | 'x';
+
+export interface SocialLinkItem {
+  id: string;
+  platform: SocialPlatformId;
+  handle: string;
+  enabled: boolean;
+}
 
 export interface BroadcastConfig {
   broadcastMode: BroadcastMode;
@@ -18,6 +26,8 @@ export interface BroadcastConfig {
   logoOpacity: number;
   whatsappNumber: string;
   showWhatsapp: boolean;
+  contactScale: number;
+  socialLinks: SocialLinkItem[];
   showBottomBranding: boolean;
   bottomBrandingText: string;
   showLowerThird: boolean;
@@ -146,6 +156,78 @@ export const BROADCAST_MODES: Array<{
   },
 ];
 
+export const SOCIAL_PLATFORM_ORDER: SocialPlatformId[] = [
+  'whatsapp',
+  'instagram',
+  'facebook',
+  'youtube',
+  'tiktok',
+  'x',
+];
+
+export const SOCIAL_PLATFORM_META: Record<
+  SocialPlatformId,
+  {
+    label: string;
+    shortLabel: string;
+    placeholder: string;
+    brandColor: string;
+    inputType: 'tel' | 'text';
+  }
+> = {
+  whatsapp: {
+    label: 'WhatsApp',
+    shortLabel: 'WhatsApp',
+    placeholder: '07053157243',
+    brandColor: '#25D366',
+    inputType: 'tel',
+  },
+  instagram: {
+    label: 'Instagram',
+    shortLabel: 'Instagram',
+    placeholder: '@fulinsighttv',
+    brandColor: '#E1306C',
+    inputType: 'text',
+  },
+  facebook: {
+    label: 'Facebook',
+    shortLabel: 'Facebook',
+    placeholder: 'FUL Insight TV',
+    brandColor: '#1877F2',
+    inputType: 'text',
+  },
+  youtube: {
+    label: 'YouTube',
+    shortLabel: 'YouTube',
+    placeholder: '@FULInsightTV',
+    brandColor: '#FF0000',
+    inputType: 'text',
+  },
+  tiktok: {
+    label: 'TikTok',
+    shortLabel: 'TikTok',
+    placeholder: '@fulinsighttv',
+    brandColor: '#111827',
+    inputType: 'text',
+  },
+  x: {
+    label: 'X (Twitter)',
+    shortLabel: 'X',
+    placeholder: '@fulinsighttv',
+    brandColor: '#111827',
+    inputType: 'text',
+  },
+};
+
+export const DEFAULT_SOCIAL_LINKS: SocialLinkItem[] = [
+  { id: 'wa-primary', platform: 'whatsapp', handle: '07053157243', enabled: false },
+  { id: 'ig-primary', platform: 'instagram', handle: '@fulinsighttv', enabled: false },
+  { id: 'fb-primary', platform: 'facebook', handle: 'FUL Insight TV', enabled: false },
+  { id: 'yt-primary', platform: 'youtube', handle: '@FULInsightTV', enabled: false },
+  { id: 'tt-primary', platform: 'tiktok', handle: '@fulinsighttv', enabled: false },
+  { id: 'x-primary', platform: 'x', handle: '@fulinsighttv', enabled: false },
+];
+
 export const DEFAULT_BROADCAST_CONFIG: BroadcastConfig = {
   broadcastMode: 'general',
   stationName: 'FUL Insight TV',
@@ -154,6 +236,8 @@ export const DEFAULT_BROADCAST_CONFIG: BroadcastConfig = {
   logoOpacity: 0.95,
   whatsappNumber: '07053157243',
   showWhatsapp: false,
+  contactScale: 1.0,
+  socialLinks: DEFAULT_SOCIAL_LINKS.map((item) => ({ ...item })),
   showBottomBranding: true,
   bottomBrandingText: 'FUL Insight TV',
   showLowerThird: true,
@@ -427,6 +511,25 @@ function fitSingleLineFontSize(text: string, baseSize: number, maxWidthPx: numbe
   return Math.max(11, Math.round(baseSize * ratio));
 }
 
+/**
+ * Returns the ordered list of active (enabled and non-empty) social/contact handles
+ * to render in both the live studio preview and the exported MP4 footer bar.
+ * Falls back gracefully to legacy whatsappNumber/showWhatsapp when socialLinks is absent.
+ */
+export function getActiveSocialLinks(config: BroadcastConfig): SocialLinkItem[] {
+  const list = Array.isArray(config.socialLinks) ? config.socialLinks : [];
+  if (list.length > 0) {
+    return list
+      .filter((item) => item && item.enabled && typeof item.handle === 'string' && item.handle.trim().length > 0)
+      .map((item) => ({ ...item, handle: item.handle.trim() }));
+  }
+  const legacyNum = (config.whatsappNumber || '').trim();
+  if (config.showWhatsapp && legacyNum.length > 0) {
+    return [{ id: 'wa-primary', platform: 'whatsapp', handle: legacyNum, enabled: true }];
+  }
+  return [];
+}
+
 export function computeBroadcastLayout(
   config: BroadcastConfig,
   options?: { logoAspect?: number }
@@ -440,6 +543,7 @@ export function computeBroadcastLayout(
   const logoAspect = options?.logoAspect ?? (config.logoId ? 1.0 : DEFAULT_LOGO_ASPECT);
   const isWideLogo = logoAspect >= 1.6;
   const logoScale = clampNumber(config.logoScale, 0.9, 0.6, 1.5);
+  const contactScale = clampNumber(config.contactScale, 1.0, 0.8, 1.8);
   const isBreaking = config.broadcastMode === 'breaking';
   const isEpisode = config.broadcastMode === 'episode';
 
@@ -447,9 +551,20 @@ export function computeBroadcastLayout(
   const tickerHeight = tickerEnabled ? Math.round(baseUnit * (isPortrait ? 0.062 : 0.056)) : 0;
 
   const hasBottomBrand = config.showBottomBranding && (config.bottomBrandingText || config.stationName || '').trim().length > 0;
-  const hasWhatsapp = config.showWhatsapp && (config.whatsappNumber || '').trim().length > 0;
-  const showFooter = hasBottomBrand || hasWhatsapp;
-  const footerHeight = showFooter ? Math.round(baseUnit * (isPortrait ? 0.054 : 0.046)) : 0;
+  const activeContacts = getActiveSocialLinks(config);
+  const hasContacts = activeContacts.length > 0;
+  const showFooter = hasBottomBrand || hasContacts;
+  const baseFooterRatio = isPortrait ? 0.054 : 0.048;
+  const footerHeight = showFooter
+    ? Math.round(
+        Math.min(
+          baseUnit * 0.145,
+          hasContacts
+            ? baseUnit * baseFooterRatio * (0.58 + 0.50 * contactScale)
+            : baseUnit * (isPortrait ? 0.054 : 0.046)
+        )
+      )
+    : 0;
 
   let outerPadding = Math.round(baseUnit * 0.015);
   let topBandH = Math.round(baseUnit * 0.015);
@@ -725,15 +840,56 @@ function roundedRectPath(x: number, y: number, w: number, h: number, r: number):
   ].join(' ');
 }
 
-function buildWhatsappIconSvg(cx: number, cy: number, size: number): string {
+function buildSocialIconSvg(platform: SocialPlatformId, cx: number, cy: number, size: number): string {
   const r = size / 2;
   const scale = size / 24;
-  return `
-    <g transform="translate(${cx - r}, ${cy - r}) scale(${scale.toFixed(4)})">
-      <circle cx="12" cy="12" r="11" fill="#25D366" opacity="0.92" />
+  const tx = (cx - r).toFixed(2);
+  const ty = (cy - r).toFixed(2);
+  const sc = scale.toFixed(4);
+
+  switch (platform) {
+    case 'whatsapp':
+      return `
+    <g transform="translate(${tx}, ${ty}) scale(${sc})">
+      <circle cx="12" cy="12" r="11" fill="#25D366" />
       <path d="M12.04 5.2c-3.71 0-6.73 3.01-6.73 6.71 0 1.18.31 2.34.9 3.36L5.25 18.8l3.63-.95a6.75 6.75 0 0 0 3.16.79h.01c3.71 0 6.73-3.01 6.73-6.71 0-1.79-.7-3.48-1.97-4.75a6.68 6.68 0 0 0-4.77-1.98zm3.95 9.57c-.16.46-.95.89-1.32.95-.34.05-.77.07-1.24-.08-.29-.09-.66-.22-1.13-.42-1.99-.86-3.28-2.86-3.38-2.99-.1-.13-.81-1.08-.81-2.06 0-.98.51-1.46.7-1.66.18-.2.4-.25.53-.25h.38c.12 0 .29-.05.45.34.16.4.56 1.37.61 1.47.05.1.08.22.02.35-.07.13-.1.21-.2.33-.1.12-.21.26-.3.35-.1.1-.2.21-.09.41.12.2.52.86 1.12 1.39.77.68 1.42.89 1.62.99.2.1.32.08.43-.05.12-.13.5-.58.63-.78.13-.2.26-.16.45-.1.18.07 1.17.55 1.37.65.2.1.33.15.38.23.05.08.05.48-.11.94z" fill="#FFFFFF" />
-    </g>
-  `;
+    </g>`;
+    case 'instagram':
+      return `
+    <g transform="translate(${tx}, ${ty}) scale(${sc})">
+      <circle cx="12" cy="12" r="11" fill="#E1306C" />
+      <rect x="6.5" y="6.5" width="11" height="11" rx="3.2" fill="none" stroke="#FFFFFF" stroke-width="1.65" />
+      <circle cx="12" cy="12" r="2.7" fill="none" stroke="#FFFFFF" stroke-width="1.65" />
+      <circle cx="15.35" cy="8.65" r="0.95" fill="#FFFFFF" />
+    </g>`;
+    case 'facebook':
+      return `
+    <g transform="translate(${tx}, ${ty}) scale(${sc})">
+      <circle cx="12" cy="12" r="11" fill="#1877F2" />
+      <path d="M13.3 19.2v-6.5h2.15l.35-2.55H13.3V8.55c0-.74.22-1.25 1.28-1.25h1.34V5.02c-.23-.03-1.03-.1-1.97-.1-1.96 0-3.3 1.19-3.3 3.38v1.85H8.5v2.55h2.15v6.5h2.65z" fill="#FFFFFF" />
+    </g>`;
+    case 'youtube':
+      return `
+    <g transform="translate(${tx}, ${ty}) scale(${sc})">
+      <circle cx="12" cy="12" r="11" fill="#FF0000" />
+      <rect x="5.4" y="7.8" width="13.2" height="8.4" rx="2.4" fill="#FFFFFF" />
+      <polygon points="10.4,9.8 14.8,12 10.4,14.2" fill="#FF0000" />
+    </g>`;
+    case 'tiktok':
+      return `
+    <g transform="translate(${tx}, ${ty}) scale(${sc})">
+      <circle cx="12" cy="12" r="11" fill="#0B0F14" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="1" />
+      <path d="M14.3 6.2c.35 1.45 1.38 2.45 2.75 2.62v1.92a4.6 4.6 0 0 1-2.65-.86v4.12a3.7 3.7 0 1 1-3.25-3.67v2a1.75 1.75 0 1 0 1.3 1.69V6.2h1.85z" fill="#25F4EE" transform="translate(-0.55, -0.35)" />
+      <path d="M14.3 6.2c.35 1.45 1.38 2.45 2.75 2.62v1.92a4.6 4.6 0 0 1-2.65-.86v4.12a3.7 3.7 0 1 1-3.25-3.67v2a1.75 1.75 0 1 0 1.3 1.69V6.2h1.85z" fill="#FE2C55" transform="translate(0.55, 0.35)" />
+      <path d="M14.3 6.2c.35 1.45 1.38 2.45 2.75 2.62v1.92a4.6 4.6 0 0 1-2.65-.86v4.12a3.7 3.7 0 1 1-3.25-3.67v2a1.75 1.75 0 1 0 1.3 1.69V6.2h1.85z" fill="#FFFFFF" />
+    </g>`;
+    case 'x':
+      return `
+    <g transform="translate(${tx}, ${ty}) scale(${sc})">
+      <circle cx="12" cy="12" r="11" fill="#111827" stroke="#FFFFFF" stroke-opacity="0.38" stroke-width="1" />
+      <path d="M14.95 6.8h1.95l-4.26 4.86 5.01 6.62h-3.92l-3.07-4.01-3.51 4.01H5.2l4.55-5.2L4.95 6.8h4.02l2.77 3.66L14.95 6.8zm-.68 10.31h1.08L8.38 7.91H7.22l7.05 9.2z" fill="#FFFFFF" />
+    </g>`;
+  }
 }
 
 function buildDefaultLogoMarkSvg(x: number, y: number, size: number, primary: string, gold: string): string {
@@ -826,11 +982,12 @@ export function buildOverlaySvg(
       const infoSize = fitSingleLineFontSize(infoText, baseUnit * 0.022, availW, 0.62);
       return `<text x="${rx}" y="${Math.round(videoBox.y / 2 + infoSize * 0.34)}" text-anchor="${anchor}" font-family="${fontFamily}" font-size="${infoSize}" font-weight="700" letter-spacing="1.6" fill="${gold}">${escapeXml(infoText)}</text>`;
     }
-    if (config.showWhatsapp && config.whatsappNumber.trim().length > 0) {
+    const activeWa = getActiveSocialLinks(config).find((item) => item.platform === 'whatsapp');
+    if (activeWa) {
       const rx = config.brandingPosition === 'top-right' ? layout.outerPadding + 20 : canvasW - layout.outerPadding - 20;
       const anchor = config.brandingPosition === 'top-right' ? 'start' : 'end';
       const availW = Math.max(120, canvasW - logoBug.w - layout.outerPadding * 3 - 40);
-      const infoText = `WHATSAPP · ${config.whatsappNumber.trim()}`;
+      const infoText = `WHATSAPP · ${activeWa.handle}`;
       const infoSize = fitSingleLineFontSize(infoText, baseUnit * 0.021, availW, 0.62);
       return `<text x="${rx}" y="${Math.round(videoBox.y / 2 + infoSize * 0.34)}" text-anchor="${anchor}" font-family="${fontFamily}" font-size="${infoSize}" font-weight="600" letter-spacing="0.9" fill="${hexToRgba('#FFFFFF', 0.85)}">${escapeXml(infoText)}</text>`;
     }
@@ -987,49 +1144,109 @@ export function buildOverlaySvg(
     `;
   }
 
-  // Optional Bottom Branding + Understated WhatsApp Contact Bar
+  // Optional Bottom Branding + Multi-Platform Social Media & Contact Bar (scalable with contactScale)
   let footerSvg = '';
   if (footerBar) {
+    const contactScale = clampNumber(config.contactScale, 1.0, 0.8, 1.8);
     const footerPadX = Math.round(baseUnit * 0.028);
     const footerAccentW = Math.max(3, Math.round(baseUnit * 0.0038));
     const rawBottomBrand = (config.bottomBrandingText || config.stationName || 'FUL Insight TV').trim();
     const showBrand = config.showBottomBranding && rawBottomBrand.length > 0;
-    const rawWaNum = (config.whatsappNumber || '').trim();
-    const showWa = config.showWhatsapp && rawWaNum.length > 0;
-    const maxFooterFont = Math.max(13, footerBar.h * 0.39);
-    const waIconSize = Math.round(footerBar.h * 0.48);
-
-    const availBrandW = showWa ? canvasW * 0.54 - footerPadX - footerAccentW - 24 : canvasW - footerPadX * 2 - footerAccentW - 24;
-    const availWaW = canvasW * 0.42 - footerPadX - waIconSize - 16;
-    const brandFontSize = fitSingleLineFontSize(rawBottomBrand, maxFooterFont, Math.max(100, availBrandW), 0.58);
-    const waFontSize = showWa ? fitSingleLineFontSize(rawWaNum, maxFooterFont * 0.94, Math.max(80, availWaW), 0.58) : maxFooterFont;
+    const activeContacts = getActiveSocialLinks(config);
     const footerMidY = footerBar.y + Math.round(footerBar.h / 2);
+
+    const isPortrait = canvasH > canvasW;
+    const baseContactFont = baseUnit * (isPortrait ? 0.021 : 0.0185) * contactScale;
+    let contactFontSize = Math.round(Math.min(footerBar.h * 0.48, Math.max(13, baseContactFont)));
+    let iconSize = Math.round(Math.min(footerBar.h * 0.64, contactFontSize * 1.46));
+    let iconTextGap = Math.round(iconSize * 0.34);
+    let itemGap = Math.round(Math.max(14, iconSize * 0.92));
+
+    const maxBrandZoneW = showBrand
+      ? activeContacts.length > 0
+        ? Math.min(canvasW * 0.28, Math.max(160, canvasW * 0.24))
+        : canvasW - footerPadX * 2 - footerAccentW - 24
+      : 0;
+    const baseBrandFont = Math.max(13, Math.min(baseUnit * 0.02, footerBar.h * 0.38));
+    const brandFontSize = showBrand
+      ? fitSingleLineFontSize(rawBottomBrand, baseBrandFont, Math.max(90, maxBrandZoneW), 0.56)
+      : baseBrandFont;
+    const brandTotalW = showBrand
+      ? footerAccentW + Math.round(baseUnit * 0.014) + estimateTextWidthPx(rawBottomBrand, brandFontSize)
+      : 0;
+
+    // Smart anti-collision fitting for enabled social handles
+    let socialSvg = '';
+    if (activeContacts.length > 0) {
+      const availSocialW = showBrand
+        ? Math.max(140, canvasW - footerPadX * 2 - brandTotalW - Math.round(baseUnit * 0.04))
+        : Math.max(160, canvasW - footerPadX * 2);
+
+      const measureTotal = (fSize: number, iSize: number, itGap: number, igGap: number) => {
+        let sum = 0;
+        for (let i = 0; i < activeContacts.length; i++) {
+          sum += iSize + itGap + estimateTextWidthPx(activeContacts[i].handle, fSize);
+          if (i < activeContacts.length - 1) sum += igGap;
+        }
+        return sum;
+      };
+
+      const rawTotal = measureTotal(contactFontSize, iconSize, iconTextGap, itemGap);
+      if (rawTotal > availSocialW) {
+        const shrink = Math.max(0.46, availSocialW / Math.max(1, rawTotal));
+        contactFontSize = Math.max(11, Math.round(contactFontSize * shrink));
+        iconSize = Math.max(15, Math.round(iconSize * shrink));
+        iconTextGap = Math.max(5, Math.round(iconTextGap * shrink));
+        itemGap = Math.max(10, Math.round(itemGap * shrink));
+      }
+
+      const fittedTotal = measureTotal(contactFontSize, iconSize, iconTextGap, itemGap);
+      let cursorX = showBrand
+        ? canvasW - footerPadX - fittedTotal
+        : Math.round((canvasW - fittedTotal) / 2);
+
+      // Guard left boundary if branding is on
+      if (showBrand) {
+        const minLeft = footerPadX + brandTotalW + Math.round(baseUnit * 0.025);
+        if (cursorX < minLeft) cursorX = minLeft;
+      }
+
+      const parts: string[] = [];
+      for (let i = 0; i < activeContacts.length; i++) {
+        const item = activeContacts[i];
+        const iconCx = cursorX + iconSize / 2;
+        const textX = cursorX + iconSize + iconTextGap;
+        const textW = estimateTextWidthPx(item.handle, contactFontSize);
+        parts.push(`
+          ${buildSocialIconSvg(item.platform, iconCx, footerMidY, iconSize)}
+          <text x="${Math.round(textX)}" y="${footerMidY + Math.round(contactFontSize * 0.35)}" font-family="${fontFamily}" font-size="${contactFontSize}" font-weight="700" letter-spacing="0.25" fill="${hexToRgba('#FFFFFF', 0.96)}">${escapeXml(item.handle)}</text>
+        `);
+        cursorX += iconSize + iconTextGap + textW;
+        if (i < activeContacts.length - 1) {
+          const sepX = Math.round(cursorX + itemGap / 2);
+          const sepH = Math.round(iconSize * 0.56);
+          parts.push(
+            `<rect x="${sepX}" y="${footerMidY - Math.round(sepH / 2)}" width="1.2" height="${sepH}" fill="${hexToRgba(activeAccent, 0.45)}" />`
+          );
+          cursorX += itemGap;
+        }
+      }
+      socialSvg = parts.join('');
+    }
 
     const brandSvg = showBrand
       ? `
-        <rect x="${footerPadX}" y="${footerMidY - Math.round(footerBar.h * 0.19)}" width="${footerAccentW}" height="${Math.round(footerBar.h * 0.38)}" fill="${activeAccent}" />
-        <text x="${footerPadX + footerAccentW + Math.round(baseUnit * 0.015)}" y="${footerMidY + Math.round(brandFontSize * 0.35)}" font-family="${fontFamily}" font-size="${brandFontSize}" font-weight="600" letter-spacing="0.9" fill="${hexToRgba('#FFFFFF', 0.94)}">${escapeXml(rawBottomBrand)}</text>
+        <rect x="${footerPadX}" y="${footerMidY - Math.round(Math.min(footerBar.h * 0.19, brandFontSize * 0.6))}" width="${footerAccentW}" height="${Math.round(Math.min(footerBar.h * 0.38, brandFontSize * 1.2))}" fill="${activeAccent}" />
+        <text x="${footerPadX + footerAccentW + Math.round(baseUnit * 0.014)}" y="${footerMidY + Math.round(brandFontSize * 0.35)}" font-family="${fontFamily}" font-size="${brandFontSize}" font-weight="600" letter-spacing="0.8" fill="${hexToRgba('#FFFFFF', 0.92)}">${escapeXml(rawBottomBrand)}</text>
       `
-      : '';
-
-    const rightWaSvg = showWa
-      ? (() => {
-          const textRightX = canvasW - footerPadX;
-          const approxNumW = estimateTextWidthPx(rawWaNum, waFontSize);
-          const iconCx = textRightX - approxNumW - waIconSize * 0.72;
-          return `
-            ${buildWhatsappIconSvg(iconCx, footerMidY, waIconSize)}
-            <text x="${textRightX}" y="${footerMidY + Math.round(waFontSize * 0.35)}" text-anchor="end" font-family="${fontFamily}" font-size="${waFontSize}" font-weight="600" letter-spacing="0.4" fill="${hexToRgba('#FFFFFF', 0.88)}">${escapeXml(rawWaNum)}</text>
-          `;
-        })()
       : '';
 
     footerSvg = `
       <g>
         <rect x="${footerBar.x}" y="${footerBar.y}" width="${footerBar.w}" height="${footerBar.h}" fill="${secondary}" />
-        <rect x="${footerBar.x}" y="${footerBar.y}" width="${footerBar.w}" height="${Math.max(1.5, Math.round(baseUnit * 0.002))}" fill="${activeAccent}" opacity="0.88" />
+        <rect x="${footerBar.x}" y="${footerBar.y}" width="${footerBar.w}" height="${Math.max(1.5, Math.round(baseUnit * 0.0022))}" fill="${activeAccent}" opacity="0.92" />
         ${brandSvg}
-        ${rightWaSvg}
+        ${socialSvg}
       </g>
     `;
   }

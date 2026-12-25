@@ -34,7 +34,7 @@ export const STUDIO_SECTIONS: StudioSectionMeta[] = [
   { id: 'mode', label: 'Mode', shortDesc: 'Broadcast style', icon: Tv },
   { id: 'logo', label: 'Logo', shortDesc: 'Size & opacity', icon: ImageIcon },
   { id: 'titles', label: 'Titles', shortDesc: 'Lower-third text', icon: Type },
-  { id: 'contact', label: 'Contact', shortDesc: 'Footer & WhatsApp', icon: Phone },
+  { id: 'contact', label: 'Contact', shortDesc: 'Social & handles', icon: Phone },
   { id: 'ticker', label: 'Ticker', shortDesc: 'Scrolling bar', icon: ScrollText },
   { id: 'frame', label: 'Frame', shortDesc: 'Layout & ratio', icon: LayoutTemplate },
   { id: 'colors', label: 'Colors', shortDesc: 'Brand palette', icon: Palette },

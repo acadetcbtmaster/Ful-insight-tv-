@@ -8,14 +8,19 @@ import {
   ChevronLeft,
   ChevronRight,
   Check,
+  Plus,
 } from 'lucide-react';
 import {
   ASPECT_RATIO_META,
   BRAND_COLORS,
   BROADCAST_MODES,
   DEFAULT_LOGO_URL,
+  DEFAULT_SOCIAL_LINKS,
   FRAME_DESIGNS,
   OUTPUT_QUALITY_PROFILES,
+  SOCIAL_PLATFORM_META,
+  SOCIAL_PLATFORM_ORDER,
+  getActiveSocialLinks,
   getOutputDimensions,
   type AspectRatioId,
   type AudioModeId,
@@ -24,6 +29,8 @@ import {
   type FrameDesignId,
   type LowerThirdPosition,
   type OutputQualityId,
+  type SocialLinkItem,
+  type SocialPlatformId,
   type TargetFpsId,
   type TextSizeId,
   type TickerSpeedId,
@@ -32,6 +39,7 @@ import {
 } from '../shared/broadcast';
 import { UploadPanel } from './UploadPanel';
 import { STUDIO_SECTIONS, type StudioSectionId } from './StudioSidebar';
+import { SocialBrandIcon } from './SocialBrandIcon';
 
 interface StudioSectionEditorProps {
   activeSection: StudioSectionId;
@@ -174,7 +182,10 @@ export function StudioSectionEditor({
   const isBreaking = config.broadcastMode === 'breaking';
   const isEpisode = config.broadcastMode === 'episode';
   const isLogoOnly =
-    !config.showLowerThird && !config.showBottomBranding && !config.showWhatsapp && !config.tickerEnabled;
+    !config.showLowerThird &&
+    !config.showBottomBranding &&
+    getActiveSocialLinks(config).length === 0 &&
+    !config.tickerEnabled;
 
   const handleModeSwitch = (mode: BroadcastMode) => {
     if (mode === 'breaking') {
@@ -201,10 +212,12 @@ export function StudioSectionEditor({
     if (isLogoOnly) {
       onChange({ showLowerThird: true, showBottomBranding: true });
     } else {
+      const currentLinks = Array.isArray(config.socialLinks) ? config.socialLinks : [];
       onChange({
         showLowerThird: false,
         showBottomBranding: false,
         showWhatsapp: false,
+        socialLinks: currentLinks.map((item) => ({ ...item, enabled: false })),
         tickerEnabled: false,
         breakingNewsEnabled: false,
       });
@@ -660,68 +673,298 @@ export function StudioSectionEditor({
           </>
         )}
 
-        {activeSection === 'contact' && (
-          <div className="space-y-5">
-            <div className="p-4 rounded-xl border border-[#D4DFDF] bg-[#F7F9F9] space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <span className="text-xs font-bold text-[#0D2024]">Bottom Station Strip</span>
-                  <p className="text-[11px] text-[#546B70] mt-0.5">
-                    Slim dark teal bar at the bottom of the frame
-                  </p>
-                </div>
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#176B68] cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={config.showBottomBranding}
-                    onChange={(e) => onChange({ showBottomBranding: e.target.checked })}
-                    className="h-4 w-4 rounded border-[#C6D4D4] text-[#176B68] focus:ring-[#176B68]"
-                  />
-                  Show
-                </label>
-              </div>
-              <input
-                id="bottomBrand"
-                type="text"
-                maxLength={60}
-                disabled={!config.showBottomBranding}
-                value={config.bottomBrandingText}
-                onChange={(e) => onChange({ bottomBrandingText: e.target.value })}
-                placeholder="FUL Insight TV"
-                className={`${inputCls} disabled:bg-[#EFF3F3] disabled:text-[#7D9296]`}
-              />
-            </div>
+        {activeSection === 'contact' && (() => {
+          const socialLinks: SocialLinkItem[] =
+            Array.isArray(config.socialLinks) && config.socialLinks.length > 0
+              ? config.socialLinks
+              : DEFAULT_SOCIAL_LINKS.map((item) =>
+                  item.platform === 'whatsapp'
+                    ? { ...item, handle: config.whatsappNumber, enabled: config.showWhatsapp }
+                    : { ...item }
+                );
+          const activeContacts = getActiveSocialLinks({ ...config, socialLinks });
+          const defaultIds = new Set(DEFAULT_SOCIAL_LINKS.map((d) => d.id));
 
-            <div className="p-4 rounded-xl border border-[#D4DFDF] bg-[#F7F9F9] space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <span className="text-xs font-bold text-[#0D2024]">WhatsApp Contact Display</span>
-                  <p className="text-[11px] text-[#546B70] mt-0.5">
-                    Optional — switch on only when viewers should contact you
-                  </p>
+          const syncLinks = (next: SocialLinkItem[]) => {
+            const firstWa = next.find((item) => item.platform === 'whatsapp');
+            onChange({
+              socialLinks: next,
+              whatsappNumber: firstWa ? firstWa.handle : config.whatsappNumber,
+              showWhatsapp: firstWa ? firstWa.enabled : false,
+            });
+          };
+
+          const updateLink = (id: string, patch: Partial<SocialLinkItem>) => {
+            syncLinks(socialLinks.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+          };
+
+          const addSocialLink = (platform: SocialPlatformId) => {
+            if (socialLinks.length >= 8) return;
+            const meta = SOCIAL_PLATFORM_META[platform];
+            const newItem: SocialLinkItem = {
+              id: `${platform}-${Date.now().toString(36)}`,
+              platform,
+              handle: meta.placeholder,
+              enabled: true,
+            };
+            syncLinks([...socialLinks, newItem]);
+          };
+
+          const removeSocialLink = (id: string) => {
+            syncLinks(socialLinks.filter((item) => item.id !== id));
+          };
+
+          const sizePercent = Math.round((config.contactScale || 1.0) * 100);
+          const previewScale = Math.min(1.38, Math.max(0.82, config.contactScale || 1.0));
+
+          return (
+            <div className="space-y-4">
+              {/* Live Mini Footer Bar Preview */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#546B70]">
+                    Live Footer Preview
+                  </span>
+                  <span className="text-[11px] font-mono font-semibold text-[#176B68] tabular-nums">
+                    {activeContacts.length} active · {sizePercent}%
+                  </span>
                 </div>
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#176B68] cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={config.showWhatsapp}
-                    onChange={(e) => onChange({ showWhatsapp: e.target.checked })}
-                    className="h-4 w-4 rounded border-[#C6D4D4] text-[#176B68] focus:ring-[#176B68]"
-                  />
-                  Show
-                </label>
+                <div
+                  className="rounded-lg overflow-hidden border border-[#C6D4D4] px-3 py-2.5 flex items-center gap-3 min-h-[48px]"
+                  style={{
+                    backgroundColor: config.secondaryColor,
+                    borderTop: `2.5px solid ${config.broadcastMode === 'breaking' ? config.breakingAccentColor : config.accentColor}`,
+                  }}
+                >
+                  {config.showBottomBranding && (config.bottomBrandingText || config.stationName).trim() && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        className="w-[3px] h-3.5 rounded-sm shrink-0"
+                        style={{
+                          backgroundColor:
+                            config.broadcastMode === 'breaking' ? config.breakingAccentColor : config.accentColor,
+                        }}
+                      />
+                      <span className="text-[11px] font-semibold text-white/90 tracking-wide whitespace-nowrap">
+                        {(config.bottomBrandingText || config.stationName).trim()}
+                      </span>
+                    </div>
+                  )}
+
+                  {activeContacts.length > 0 ? (
+                    <div
+                      className={`flex items-center gap-2.5 overflow-x-auto studio-scroll flex-1 min-w-0 ${
+                        config.showBottomBranding ? 'justify-end' : 'justify-center'
+                      }`}
+                    >
+                      {activeContacts.map((item, idx) => (
+                        <React.Fragment key={item.id}>
+                          <span className="inline-flex items-center gap-1.5 shrink-0">
+                            <SocialBrandIcon
+                              platform={item.platform}
+                              size={Math.round(14 * previewScale)}
+                            />
+                            <span
+                              className="font-bold text-white whitespace-nowrap leading-none"
+                              style={{ fontSize: `${Math.round(10 * previewScale)}px` }}
+                            >
+                              {item.handle}
+                            </span>
+                          </span>
+                          {idx < activeContacts.length - 1 && (
+                            <span
+                              className="w-px shrink-0 opacity-45"
+                              style={{
+                                height: `${Math.round(10 * previewScale)}px`,
+                                backgroundColor:
+                                  config.broadcastMode === 'breaking' ? config.breakingAccentColor : config.accentColor,
+                              }}
+                              aria-hidden="true"
+                            />
+                          )}
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="flex-1 text-right text-[11px] text-white/55 italic truncate">
+                      Toggle on any social media below to show it
+                    </span>
+                  )}
+                </div>
               </div>
-              <input
-                id="whatsappNumber"
-                type="tel"
-                maxLength={32}
-                value={config.whatsappNumber}
-                onChange={(e) => onChange({ whatsappNumber: e.target.value })}
-                placeholder="07053157243"
-                className={`${inputCls} font-mono tabular-nums`}
-              />
+
+              {/* Contact & Social Size Control */}
+              <div className="p-3.5 rounded-xl border border-[#D4DFDF] bg-[#F7F9F9] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <label htmlFor="contactScale" className="text-xs font-bold text-[#0D2024]">
+                      Contact &amp; Social Size
+                    </label>
+                    <p className="text-[11px] text-[#546B70] mt-0.5">
+                      Enlarge icons &amp; usernames so viewers can read them easily
+                    </p>
+                  </div>
+                  <span className="text-xs font-mono font-bold text-[#176B68] tabular-nums shrink-0">
+                    {sizePercent}%
+                  </span>
+                </div>
+                <input
+                  id="contactScale"
+                  type="range"
+                  min={0.8}
+                  max={1.8}
+                  step={0.05}
+                  value={config.contactScale || 1.0}
+                  onChange={(e) => onChange({ contactScale: Number(e.target.value) })}
+                  className="w-full accent-[#176B68] cursor-pointer h-2"
+                />
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { label: 'Standard', value: 1.0 },
+                    { label: 'Large', value: 1.35 },
+                    { label: 'Extra Large', value: 1.7 },
+                  ].map((preset) => {
+                    const isSelected = Math.abs((config.contactScale || 1.0) - preset.value) < 0.04;
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => onChange({ contactScale: preset.value })}
+                        className={`py-1.5 px-2 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                          isSelected
+                            ? 'border-[#0B3433] bg-[#0B3433] text-white'
+                            : 'border-[#D4DFDF] bg-white text-[#2C4449] hover:bg-[#EFF3F3]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Bottom Station Name Strip */}
+              <div className="p-3.5 rounded-xl border border-[#D4DFDF] bg-[#F7F9F9] space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <span className="text-xs font-bold text-[#0D2024]">Bottom Station Strip</span>
+                    <p className="text-[11px] text-[#546B70] mt-0.5">
+                      Turn off to center social handles across the full width
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#176B68] cursor-pointer select-none shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={config.showBottomBranding}
+                      onChange={(e) => onChange({ showBottomBranding: e.target.checked })}
+                      className="h-4 w-4 rounded border-[#C6D4D4] text-[#176B68] focus:ring-[#176B68]"
+                    />
+                    Show
+                  </label>
+                </div>
+                <input
+                  id="bottomBrand"
+                  type="text"
+                  maxLength={60}
+                  disabled={!config.showBottomBranding}
+                  value={config.bottomBrandingText}
+                  onChange={(e) => onChange({ bottomBrandingText: e.target.value })}
+                  placeholder="FUL Insight TV"
+                  className={`${inputCls} disabled:bg-[#EFF3F3] disabled:text-[#7D9296]`}
+                />
+              </div>
+
+              {/* Multi-Platform Social Media & WhatsApp Links */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-[#0D2024]">WhatsApp &amp; Social Media Links</span>
+                  <span className="text-[11px] text-[#546B70]">Up to 8 handles</span>
+                </div>
+
+                <div className="space-y-2">
+                  {socialLinks.map((item) => {
+                    const meta = SOCIAL_PLATFORM_META[item.platform];
+                    const isCustom = !defaultIds.has(item.id);
+                    return (
+                      <div
+                        key={item.id}
+                        className={`p-2.5 rounded-xl border transition-colors ${
+                          item.enabled
+                            ? 'border-[#176B68]/45 bg-[#F2F8F7]'
+                            : 'border-[#D4DFDF] bg-white'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <SocialBrandIcon platform={item.platform} size={24} />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <span className="text-[11px] font-bold text-[#0D2024] truncate">
+                                {meta.label}
+                              </span>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {isCustom && (
+                                  <button
+                                    type="button"
+                                    onClick={() => removeSocialLink(item.id)}
+                                    title={`Remove ${meta.label}`}
+                                    className="text-[#991B1B] hover:bg-[#FEF2F2] p-0.5 rounded transition-colors cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#176B68] cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    checked={item.enabled}
+                                    onChange={(e) => updateLink(item.id, { enabled: e.target.checked })}
+                                    className="h-3.5 w-3.5 rounded border-[#C6D4D4] text-[#176B68] focus:ring-[#176B68]"
+                                  />
+                                  Show
+                                </label>
+                              </div>
+                            </div>
+                            <input
+                              type={meta.inputType}
+                              maxLength={60}
+                              value={item.handle}
+                              onChange={(e) => updateLink(item.id, { handle: e.target.value })}
+                              placeholder={meta.placeholder}
+                              className={`w-full px-2.5 py-1.5 text-xs bg-white border border-[#C6D4D4] rounded-md text-[#0D2024] placeholder-[#82979B] focus:outline-none focus:ring-2 focus:ring-[#176B68] focus:border-[#176B68] ${
+                                item.platform === 'whatsapp' ? 'font-mono tabular-nums' : ''
+                              }`}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {socialLinks.length < 8 && (
+                  <div className="pt-1.5">
+                    <span className="block text-[11px] font-semibold text-[#546B70] mb-1.5">
+                      Add another handle:
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {SOCIAL_PLATFORM_ORDER.map((platform) => (
+                        <button
+                          key={platform}
+                          type="button"
+                          onClick={() => addSocialLink(platform)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#2C4449] bg-white border border-[#D4DFDF] hover:border-[#176B68] hover:text-[#0B3433] rounded-md transition-colors cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3 text-[#176B68]" />
+                          <SocialBrandIcon platform={platform} size={14} />
+                          {SOCIAL_PLATFORM_META[platform].shortLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {activeSection === 'ticker' && (
           <div className="space-y-4">

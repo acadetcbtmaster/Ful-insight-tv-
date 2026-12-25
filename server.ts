@@ -19,6 +19,8 @@ import {
   type FrameDesignId,
   type LowerThirdPosition,
   type OutputQualityId,
+  type SocialLinkItem,
+  type SocialPlatformId,
   type TargetFpsId,
   type TextSizeId,
   type TickerSpeedId,
@@ -77,6 +79,7 @@ const TICKER_SPEEDS = new Set<TickerSpeedId>(['slow', 'normal', 'fast']);
 const OUTPUT_QUALITIES = new Set<OutputQualityId>(['hd-720', 'fhd-1080', 'broadcast-max']);
 const TARGET_FPS_SET = new Set<TargetFpsId>(['source', '30', '60']);
 const AUDIO_MODES = new Set<AudioModeId>(['original', 'normalize', 'mute']);
+const SOCIAL_PLATFORMS = new Set<SocialPlatformId>(['whatsapp', 'instagram', 'facebook', 'youtube', 'tiktok', 'x']);
 
 interface StoredVideo extends VideoMetadata {
   filePath: string;
@@ -237,14 +240,48 @@ function validateConfig(raw: unknown): BroadcastConfig {
   const breakingNewsTitle = clampString(src.breakingNewsTitle, DEFAULT_BROADCAST_CONFIG.breakingNewsTitle, 40) || 'BREAKING NEWS';
   const tickerLabel = clampString(src.tickerLabel, DEFAULT_BROADCAST_CONFIG.tickerLabel, 28) || 'INSIGHT DESK';
 
+  const whatsappNumber = clampString(src.whatsappNumber, DEFAULT_BROADCAST_CONFIG.whatsappNumber, 32);
+  const showWhatsapp =
+    typeof src.showWhatsapp === 'boolean' ? src.showWhatsapp : DEFAULT_BROADCAST_CONFIG.showWhatsapp;
+  const contactScale = clampNumber(src.contactScale, DEFAULT_BROADCAST_CONFIG.contactScale, 0.8, 1.8);
+
+  let socialLinks: SocialLinkItem[];
+  if (Array.isArray(src.socialLinks)) {
+    const cleaned: SocialLinkItem[] = [];
+    for (let i = 0; i < Math.min(8, src.socialLinks.length); i++) {
+      const rawItem = src.socialLinks[i] as Record<string, unknown> | null;
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const platform = SOCIAL_PLATFORMS.has(rawItem.platform as SocialPlatformId)
+        ? (rawItem.platform as SocialPlatformId)
+        : null;
+      if (!platform) continue;
+      const rawId = typeof rawItem.id === 'string' ? rawItem.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) : '';
+      cleaned.push({
+        id: rawId || `${platform}-${i + 1}`,
+        platform,
+        handle: clampString(rawItem.handle, '', 60),
+        enabled: Boolean(rawItem.enabled),
+      });
+    }
+    socialLinks = cleaned;
+  } else {
+    socialLinks = DEFAULT_BROADCAST_CONFIG.socialLinks.map((item) =>
+      item.platform === 'whatsapp'
+        ? { ...item, handle: whatsappNumber, enabled: showWhatsapp }
+        : { ...item }
+    );
+  }
+
   return {
     broadcastMode,
     stationName,
     logoId,
     logoScale: clampNumber(src.logoScale, DEFAULT_BROADCAST_CONFIG.logoScale, 0.6, 1.5),
     logoOpacity: clampNumber(src.logoOpacity, DEFAULT_BROADCAST_CONFIG.logoOpacity, 0.25, 1.0),
-    whatsappNumber: clampString(src.whatsappNumber, DEFAULT_BROADCAST_CONFIG.whatsappNumber, 32),
-    showWhatsapp: typeof src.showWhatsapp === 'boolean' ? src.showWhatsapp : DEFAULT_BROADCAST_CONFIG.showWhatsapp,
+    whatsappNumber,
+    showWhatsapp,
+    contactScale,
+    socialLinks,
     showBottomBranding:
       typeof src.showBottomBranding === 'boolean'
         ? src.showBottomBranding
