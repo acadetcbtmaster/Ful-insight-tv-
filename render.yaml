@@ -1,18 +1,15 @@
 # Render Blueprint for FUL Insight TV Frame Video Engine
-# Connect your GitHub repository to Render and choose "Blueprint" or Docker Web Service.
 services:
   - type: web
     name: ful-insight-tv-video-engine
     runtime: docker
     dockerfilePath: ./Dockerfile
-    plan: standard
+    plan: free
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
       - key: NODE_ENV
         value: production
-      - key: PORT
-        value: "3000"
       - key: MAX_VIDEO_MB
         value: "500"
       - key: MAX_VIDEO_MINUTES

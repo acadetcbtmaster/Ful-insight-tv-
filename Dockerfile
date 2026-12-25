@@ -14,9 +14,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Install dependencies and build both Vite client and bundled Express server
+# Install dependencies cleanly and build both Vite frontend and Express server
 COPY package.json ./
-RUN npm install --include=dev --no-audit --no-fund
+RUN npm install --include=dev --legacy-peer-deps --no-audit --no-fund
 
 COPY . .
 RUN npm run build && npm prune --omit=dev
@@ -25,7 +25,6 @@ RUN npm run build && npm prune --omit=dev
 RUN mkdir -p /app/.tmp/ful-insight-tv
 
 ENV NODE_ENV=production
-ENV PORT=3000
 EXPOSE 3000
 
 CMD ["node", "dist-server/server.mjs"]
