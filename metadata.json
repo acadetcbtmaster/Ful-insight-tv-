@@ -1,0 +1,6 @@
+{
+  "name": "FUL Insight TV Frame Video Engine",
+  "description": "Broadcast video framing and compositing engine powered by MenMex Digital Solution Team. Upload any video and export a branded MP4 with TV frame, logo, lower-third headline, BREAKING NEWS banner, WhatsApp contact, and scrolling ticker.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
