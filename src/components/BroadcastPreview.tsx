@@ -16,6 +16,28 @@ import {
   type VideoMetadata,
 } from '../shared/broadcast';
 import { fetchVerifiedMp4Blob } from '../utils/downloadVideo';
+import { renderTextWithColorEmojis, useBroadcastEmojiResolver } from '../utils/emojiClient';
+
+function EmojiText({ text }: { text: string }) {
+  const parts = useMemo(() => renderTextWithColorEmojis(text), [text]);
+  return (
+    <>
+      {parts.map((part, idx) =>
+        typeof part === 'string' ? (
+          <React.Fragment key={idx}>{part}</React.Fragment>
+        ) : (
+          <img
+            key={part.key}
+            src={part.src}
+            alt={part.alt}
+            draggable={false}
+            className="inline-block w-[1.14em] h-[1.14em] align-[-0.18em] mx-[0.06em] object-contain"
+          />
+        )
+      )}
+    </>
+  );
+}
 
 export type PreviewMode = 'design' | 'output';
 
@@ -116,15 +138,20 @@ export function BroadcastPreview({
     return () => ro.disconnect();
   }, []);
 
+  const { resolveEmojiUri, measureTextWidth, emojiVersion } = useBroadcastEmojiResolver(config);
+
   const overlayDataUri = useMemo(() => {
     const svg = buildOverlaySvg(config, layout, {
       logoAspect: activeLogoAspect,
       omitLogo: isWideLogo,
       omitLogoImage: !isWideLogo && Boolean(logoPreviewUrl),
       omitTickerMotionText: true,
+      resolveEmojiUri,
+      measureTextWidth,
     });
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-  }, [config, layout, activeLogoAspect, isWideLogo, logoPreviewUrl]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config, layout, activeLogoAspect, isWideLogo, logoPreviewUrl, resolveEmojiUri, measureTextWidth, emojiVersion]);
 
   const isPortrait = layout.canvasH > layout.canvasW;
   const maxStageWidthClass = isPortrait
@@ -448,7 +475,7 @@ export function BroadcastPreview({
                         fontSize: `${exactPreviewTickerPx}px`,
                       }}
                     >
-                      {config.tickerText.trim()}
+                      <EmojiText text={config.tickerText.trim()} />
                       <span className="mx-3" style={{ color: sepColor }}>
                         ◆
                       </span>
@@ -465,13 +492,13 @@ export function BroadcastPreview({
                       }
                     >
                       <span className="pr-10">
-                        {config.tickerText.trim()}
+                        <EmojiText text={config.tickerText.trim()} />
                         <span className="mx-3" style={{ color: sepColor }}>
                           ◆
                         </span>
                       </span>
                       <span className="pr-10" aria-hidden="true">
-                        {config.tickerText.trim()}
+                        <EmojiText text={config.tickerText.trim()} />
                         <span className="mx-3" style={{ color: sepColor }}>
                           ◆
                         </span>

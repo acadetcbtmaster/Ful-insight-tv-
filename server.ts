@@ -6,6 +6,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import sharp from 'sharp';
+import { resolveEmojiPngBufferByHex } from './server/emojiAssets.ts';
 import {
   DEFAULT_BROADCAST_CONFIG,
   clampNumber,
@@ -533,6 +534,24 @@ async function createApp() {
       maxVideoMinutes: MAX_VIDEO_MINUTES,
       maxLogoBytes: MAX_LOGO_BYTES,
     });
+  });
+
+  // Serve crisp offline full-color emoji PNGs (Google Noto Color Emoji + Twemoji flags)
+  // so live browser preview and exported videos/images always match with real color emojis.
+  app.get('/api/emoji/:code.png', async (req, res) => {
+    const rawCode = String(req.params.code || '').toLowerCase();
+    if (!/^[0-9a-f]{2,6}(-[0-9a-f]{2,6})*$/.test(rawCode)) {
+      res.status(400).end();
+      return;
+    }
+    const buf = await resolveEmojiPngBufferByHex(rawCode);
+    if (!buf) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.send(buf);
   });
 
   // Upload ANY real video and inspect true metadata via ffprobe (incl. rotation, SAR, HDR, interlaced, unknown duration)

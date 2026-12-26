@@ -13,10 +13,13 @@
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
+    "@iconify-json/noto": "^1.2.10",
     "@tailwindcss/vite": "^4.3.3",
+    "@twemoji/svg": "^15.0.0",
     "@types/multer": "^2.3.0",
     "@vitejs/plugin-react": "^6.1.1",
     "dotenv": "^17.2.3",
+    "emoji-regex": "^11.0.0",
     "express": "^4.21.2",
     "lucide-react": "^0.546.0",
     "multer": "^2.5.0",

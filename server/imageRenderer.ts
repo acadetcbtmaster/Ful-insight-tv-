@@ -11,6 +11,7 @@ import {
   type BroadcastConfig,
   type ImageOutputFormat,
 } from '../src/shared/broadcast.ts';
+import { prepareBroadcastEmojiRenderOptions } from './emojiAssets.ts';
 
 const OFFICIAL_LOGO_PATH = path.resolve(process.cwd(), 'public', 'assets', 'ful-insight-tv-logo.png');
 
@@ -127,11 +128,14 @@ export async function renderFramedImage(
       .toBuffer();
   }
 
-  // 4. Render full-canvas broadcast frame overlay PNG (exact same SVG as video engine)
+  // 4. Render full-canvas broadcast frame overlay PNG (exact same SVG as video engine, with full-color emojis)
+  const emojiOpts = await prepareBroadcastEmojiRenderOptions(config);
   const frameSvg = buildOverlaySvg(config, layout, {
     logoDataUri,
     logoAspect,
     omitTickerMotionText: true,
+    resolveEmojiUri: emojiOpts.resolveEmojiUri,
+    measureTextWidth: emojiOpts.measureTextWidth,
   });
   const frameOverlayBuf = await sharp(Buffer.from(frameSvg), { density: 96 })
     .resize(canvasW, canvasH, { fit: 'fill' })
@@ -145,7 +149,10 @@ export async function renderFramedImage(
 
   // 5. Optional static ticker text cropped cleanly into the ticker track window
   if (tickerTrack && config.tickerEnabled && config.tickerText.trim().length > 0) {
-    const tickerData = buildTickerStripSvg(config, layout);
+    const tickerData = buildTickerStripSvg(config, layout, {
+      resolveEmojiUri: emojiOpts.resolveEmojiUri,
+      measureTextWidth: emojiOpts.measureTextWidth,
+    });
     const fullStripBuf = await sharp(Buffer.from(tickerData.svg), {
       density: 96,
       limitInputPixels: false,

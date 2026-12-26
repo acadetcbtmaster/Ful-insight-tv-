@@ -1,3 +1,11 @@
+import {
+  buildTextWithEmojisSvg,
+  estimateTextWidthWithEmojis,
+  splitTextAndEmojis,
+  type EmojiUriResolver,
+  type TextWidthMeasurer,
+} from './emoji';
+
 export type BroadcastMode = 'general' | 'breaking' | 'episode';
 export type FrameDesignId = 'classic-news' | 'modern-glass' | 'bold-edge' | 'minimal-lower';
 export type AspectRatioId = '16:9' | '9:16' | '1:1' | '4:5';
@@ -499,19 +507,11 @@ export function formatEpisodeLines(config: BroadcastConfig): { eyebrow: string; 
 }
 
 /**
- * Estimates rendered text width conservatively for Liberation Sans / Noto Sans Bold.
+ * Estimates rendered text width conservatively for Liberation Sans / Noto Sans Bold,
+ * accurately treating multi-codepoint emojis (flags, ZWJ families, skin tones) as ~1.18em.
  */
 function estimateTextWidthPx(text: string, fontSize: number): number {
-  let widthUnits = 0;
-  for (const ch of text) {
-    if ('iIl1.,!:|;\' '.includes(ch)) widthUnits += 0.34;
-    else if ('mwMW@%#&'.includes(ch)) widthUnits += 0.88;
-    else if (/[A-Z]/.test(ch)) widthUnits += 0.68;
-    else if (/[0-9]/.test(ch)) widthUnits += 0.58;
-    else if (ch.charCodeAt(0) > 127) widthUnits += 0.72;
-    else widthUnits += 0.56;
-  }
-  return widthUnits * fontSize;
+  return estimateTextWidthWithEmojis(text, fontSize);
 }
 
 /**
@@ -819,9 +819,19 @@ export function wrapTextToLines(text: string, maxWidthPx: number, fontSizePx: nu
         }
       }
       if (estimateTextWidthPx(word, fontSizePx) > maxWidthPx) {
-        let clipped = word;
-        while (clipped.length > 1 && estimateTextWidthPx(clipped, fontSizePx) > maxWidthPx) {
-          clipped = clipped.slice(0, -1);
+        // Split into atomic emoji + character units so we never slice inside an emoji sequence
+        const units: string[] = [];
+        for (const run of splitTextAndEmojis(word)) {
+          if (run.type === 'emoji') {
+            units.push(run.value);
+          } else {
+            for (const ch of run.value) units.push(ch);
+          }
+        }
+        let clipped = '';
+        for (const unit of units) {
+          if (clipped && estimateTextWidthPx(clipped + unit, fontSizePx) > maxWidthPx) break;
+          clipped += unit;
         }
         current = clipped;
       } else {
@@ -934,8 +944,12 @@ export function buildOverlaySvg(
     omitLogo?: boolean;
     omitLogoImage?: boolean;
     omitTickerMotionText?: boolean;
+    resolveEmojiUri?: EmojiUriResolver;
+    measureTextWidth?: TextWidthMeasurer;
   }
 ): string {
+  const resolveEmojiUri = options?.resolveEmojiUri;
+  const measureTextWidth = options?.measureTextWidth;
   const isBreaking = config.broadcastMode === 'breaking';
   const isEpisode = config.broadcastMode === 'episode';
 
@@ -994,7 +1008,19 @@ export function buildOverlaySvg(
       const availW = Math.max(120, canvasW - logoBug.w - layout.outerPadding * 3 - 40);
       const infoText = (config.seriesTitle || '').trim().toUpperCase();
       const infoSize = fitSingleLineFontSize(infoText, baseUnit * 0.022, availW, 0.62);
-      return `<text x="${rx}" y="${Math.round(videoBox.y / 2 + infoSize * 0.34)}" text-anchor="${anchor}" font-family="${fontFamily}" font-size="${infoSize}" font-weight="700" letter-spacing="1.6" fill="${gold}">${escapeXml(infoText)}</text>`;
+      return buildTextWithEmojisSvg({
+        text: infoText,
+        x: rx,
+        y: Math.round(videoBox.y / 2 + infoSize * 0.34),
+        fontFamily,
+        fontSize: infoSize,
+        fontWeight: 700,
+        letterSpacing: 1.6,
+        fill: gold,
+        textAnchor: anchor,
+        resolveEmojiUri,
+        measureTextWidth,
+      });
     }
     const activeWa = getActiveSocialLinks(config).find((item) => item.platform === 'whatsapp');
     if (activeWa) {
@@ -1003,14 +1029,25 @@ export function buildOverlaySvg(
       const availW = Math.max(120, canvasW - logoBug.w - layout.outerPadding * 3 - 40);
       const infoText = `WHATSAPP · ${activeWa.handle}`;
       const infoSize = fitSingleLineFontSize(infoText, baseUnit * 0.021, availW, 0.62);
-      return `<text x="${rx}" y="${Math.round(videoBox.y / 2 + infoSize * 0.34)}" text-anchor="${anchor}" font-family="${fontFamily}" font-size="${infoSize}" font-weight="600" letter-spacing="0.9" fill="${hexToRgba('#FFFFFF', 0.85)}">${escapeXml(infoText)}</text>`;
+      return buildTextWithEmojisSvg({
+        text: infoText,
+        x: rx,
+        y: Math.round(videoBox.y / 2 + infoSize * 0.34),
+        fontFamily,
+        fontSize: infoSize,
+        fontWeight: 600,
+        letterSpacing: 0.9,
+        fill: hexToRgba('#FFFFFF', 0.85),
+        textAnchor: anchor,
+        resolveEmojiUri,
+        measureTextWidth,
+      });
     }
     return '';
   })();
 
   // Logo / Watermark Bug (top-left default or top-right, proportional scale + opacity)
   const rawStationTitle = (config.stationName || 'FUL Insight TV').trim();
-  const stationTitle = escapeXml(rawStationTitle);
   const logoIconPad = Math.round(logoBug.h * 0.12);
   const logoMarkSize = logoBug.h - logoIconPad * 2;
   const logoMarkX = logoBug.x + logoIconPad;
@@ -1040,7 +1077,18 @@ export function buildOverlaySvg(
           <rect x="${logoBug.x}" y="${logoBug.y}" width="${logoBug.w}" height="${logoBug.h}" rx="${Math.round(logoBug.h * 0.12)}" fill="${hexToRgba(frameBg, 0.88)}" stroke="${hexToRgba(gold, 0.48)}" stroke-width="${Math.max(1.2, Math.round(baseUnit * 0.0018))}" />
           <rect x="${logoBug.x}" y="${logoBug.y + logoBug.h - logoStripH}" width="${logoBug.w}" height="${logoStripH}" fill="${activeAccent}" />
           ${logoImageElement}
-          <text x="${logoTextX}" y="${logoTextY}" clip-path="url(#logoClip)" font-family="${fontFamily}" font-size="${logoFontSize}" font-weight="700" fill="${textColor}">${stationTitle}</text>
+          ${buildTextWithEmojisSvg({
+            text: rawStationTitle,
+            x: logoTextX,
+            y: logoTextY,
+            clipPath: 'url(#logoClip)',
+            fontFamily,
+            fontSize: logoFontSize,
+            fontWeight: 700,
+            fill: textColor,
+            resolveEmojiUri,
+            measureTextWidth,
+          })}
         </g>
       `;
 
@@ -1063,7 +1111,18 @@ export function buildOverlaySvg(
     breakingSvg = `
       <g filter="url(#tvShadow)">
         <path d="${badgePath}" fill="${breakingRed}" />
-        <text x="${breakingBadge.x + Math.round(baseUnit * 0.024)}" y="${breakingBadge.y + Math.round(breakingBadge.h / 2 + bFontSize * 0.35)}" font-family="${fontFamily}" font-size="${bFontSize}" font-weight="700" letter-spacing="1.2" fill="#FFFFFF">${escapeXml(rawBreaking)}</text>
+        ${buildTextWithEmojisSvg({
+          text: rawBreaking,
+          x: breakingBadge.x + Math.round(baseUnit * 0.024),
+          y: breakingBadge.y + Math.round(breakingBadge.h / 2 + bFontSize * 0.35),
+          fontFamily,
+          fontSize: bFontSize,
+          fontWeight: 700,
+          letterSpacing: 1.2,
+          fill: '#FFFFFF',
+          resolveEmojiUri,
+          measureTextWidth,
+        })}
       </g>
     `;
   }
@@ -1101,10 +1160,63 @@ export function buildOverlaySvg(
 
       const fittedEyebrow = eyebrow ? fitSingleLineFontSize(eyebrow, eyebrowSize, ltMaxTextW, 0.65) : eyebrowSize;
       ltTextSvg = `
-        ${eyebrow ? `<text x="${ltTextX}" y="${eyebrowY}" font-family="${fontFamily}" font-size="${fittedEyebrow}" font-weight="700" letter-spacing="1.4" fill="${gold}">${escapeXml(eyebrow)}</text>` : ''}
-        <text x="${ltTextX}" y="${titleStartY}" font-family="${fontFamily}" font-size="${titleSize}" font-weight="700" fill="${textColor}">${escapeXml(titleLines[0] || '')}</text>
-        ${titleLines.length >= 2 ? `<text x="${ltTextX}" y="${titleStartY + lineGap}" font-family="${fontFamily}" font-size="${titleSize}" font-weight="700" fill="${textColor}">${escapeXml(titleLines[1])}</text>` : ''}
-        ${hasSub ? `<text x="${ltTextX}" y="${subY}" font-family="${fontFamily}" font-size="${subSize}" font-weight="400" fill="${hexToRgba(textColor, 0.84)}">${escapeXml(subLines[0] || '')}</text>` : ''}
+        ${
+          eyebrow
+            ? buildTextWithEmojisSvg({
+                text: eyebrow,
+                x: ltTextX,
+                y: eyebrowY,
+                fontFamily,
+                fontSize: fittedEyebrow,
+                fontWeight: 700,
+                letterSpacing: 1.4,
+                fill: gold,
+                resolveEmojiUri,
+                measureTextWidth,
+              })
+            : ''
+        }
+        ${buildTextWithEmojisSvg({
+          text: titleLines[0] || '',
+          x: ltTextX,
+          y: titleStartY,
+          fontFamily,
+          fontSize: titleSize,
+          fontWeight: 700,
+          fill: textColor,
+          resolveEmojiUri,
+          measureTextWidth,
+        })}
+        ${
+          titleLines.length >= 2
+            ? buildTextWithEmojisSvg({
+                text: titleLines[1],
+                x: ltTextX,
+                y: titleStartY + lineGap,
+                fontFamily,
+                fontSize: titleSize,
+                fontWeight: 700,
+                fill: textColor,
+                resolveEmojiUri,
+                measureTextWidth,
+              })
+            : ''
+        }
+        ${
+          hasSub
+            ? buildTextWithEmojisSvg({
+                text: subLines[0] || '',
+                x: ltTextX,
+                y: subY,
+                fontFamily,
+                fontSize: subSize,
+                fontWeight: 400,
+                fill: hexToRgba(textColor, 0.84),
+                resolveEmojiUri,
+                measureTextWidth,
+              })
+            : ''
+        }
       `;
     } else {
       const headlineSize = Math.round(
@@ -1126,20 +1238,84 @@ export function buildOverlaySvg(
         const hY2 = hY1 + lineGap;
         const sY = contentTopY + headlineBlockH + subGap + Math.round(subSize * 0.82);
         ltTextSvg = `
-          <text x="${ltTextX}" y="${hY1}" font-family="${fontFamily}" font-size="${headlineSize}" font-weight="700" fill="${textColor}">${escapeXml(headlineLines[0])}</text>
-          <text x="${ltTextX}" y="${hY2}" font-family="${fontFamily}" font-size="${headlineSize}" font-weight="700" fill="${textColor}">${escapeXml(headlineLines[1])}</text>
-          ${hasSub ? `<text x="${ltTextX}" y="${sY}" font-family="${fontFamily}" font-size="${subSize}" font-weight="400" fill="${hexToRgba(textColor, 0.84)}">${escapeXml(subLines[0] || '')}</text>` : ''}
+          ${buildTextWithEmojisSvg({
+            text: headlineLines[0],
+            x: ltTextX,
+            y: hY1,
+            fontFamily,
+            fontSize: headlineSize,
+            fontWeight: 700,
+            fill: textColor,
+            resolveEmojiUri,
+            measureTextWidth,
+          })}
+          ${buildTextWithEmojisSvg({
+            text: headlineLines[1],
+            x: ltTextX,
+            y: hY2,
+            fontFamily,
+            fontSize: headlineSize,
+            fontWeight: 700,
+            fill: textColor,
+            resolveEmojiUri,
+            measureTextWidth,
+          })}
+          ${
+            hasSub
+              ? buildTextWithEmojisSvg({
+                  text: subLines[0] || '',
+                  x: ltTextX,
+                  y: sY,
+                  fontFamily,
+                  fontSize: subSize,
+                  fontWeight: 400,
+                  fill: hexToRgba(textColor, 0.84),
+                  resolveEmojiUri,
+                  measureTextWidth,
+                })
+              : ''
+          }
         `;
       } else if (hasSub) {
         const hY = contentTopY + Math.round(headlineSize * 0.84);
         const sY = contentTopY + headlineBlockH + subGap + Math.round(subSize * 0.82);
         ltTextSvg = `
-          <text x="${ltTextX}" y="${hY}" font-family="${fontFamily}" font-size="${headlineSize}" font-weight="700" fill="${textColor}">${escapeXml(headlineLines[0] || '')}</text>
-          <text x="${ltTextX}" y="${sY}" font-family="${fontFamily}" font-size="${subSize}" font-weight="400" fill="${hexToRgba(textColor, 0.84)}">${escapeXml(subLines[0] || '')}</text>
+          ${buildTextWithEmojisSvg({
+            text: headlineLines[0] || '',
+            x: ltTextX,
+            y: hY,
+            fontFamily,
+            fontSize: headlineSize,
+            fontWeight: 700,
+            fill: textColor,
+            resolveEmojiUri,
+            measureTextWidth,
+          })}
+          ${buildTextWithEmojisSvg({
+            text: subLines[0] || '',
+            x: ltTextX,
+            y: sY,
+            fontFamily,
+            fontSize: subSize,
+            fontWeight: 400,
+            fill: hexToRgba(textColor, 0.84),
+            resolveEmojiUri,
+            measureTextWidth,
+          })}
         `;
       } else {
         const centerY = lowerThird.y + Math.round(lowerThird.h / 2 + headlineSize * 0.34);
-        ltTextSvg = `<text x="${ltTextX}" y="${centerY}" font-family="${fontFamily}" font-size="${headlineSize}" font-weight="700" fill="${textColor}">${escapeXml(headlineLines[0] || '')}</text>`;
+        ltTextSvg = buildTextWithEmojisSvg({
+          text: headlineLines[0] || '',
+          x: ltTextX,
+          y: centerY,
+          fontFamily,
+          fontSize: headlineSize,
+          fontWeight: 700,
+          fill: textColor,
+          resolveEmojiUri,
+          measureTextWidth,
+        });
       }
     }
 
@@ -1233,7 +1409,18 @@ export function buildOverlaySvg(
         const textW = estimateTextWidthPx(item.handle, contactFontSize);
         parts.push(`
           ${buildSocialIconSvg(item.platform, iconCx, footerMidY, iconSize)}
-          <text x="${Math.round(textX)}" y="${footerMidY + Math.round(contactFontSize * 0.35)}" font-family="${fontFamily}" font-size="${contactFontSize}" font-weight="700" letter-spacing="0.25" fill="${hexToRgba('#FFFFFF', 0.96)}">${escapeXml(item.handle)}</text>
+          ${buildTextWithEmojisSvg({
+            text: item.handle,
+            x: Math.round(textX),
+            y: footerMidY + Math.round(contactFontSize * 0.35),
+            fontFamily,
+            fontSize: contactFontSize,
+            fontWeight: 700,
+            letterSpacing: 0.25,
+            fill: hexToRgba('#FFFFFF', 0.96),
+            resolveEmojiUri,
+            measureTextWidth,
+          })}
         `);
         cursorX += iconSize + iconTextGap + textW;
         if (i < activeContacts.length - 1) {
@@ -1251,7 +1438,18 @@ export function buildOverlaySvg(
     const brandSvg = showBrand
       ? `
         <rect x="${footerPadX}" y="${footerMidY - Math.round(Math.min(footerBar.h * 0.19, brandFontSize * 0.6))}" width="${footerAccentW}" height="${Math.round(Math.min(footerBar.h * 0.38, brandFontSize * 1.2))}" fill="${activeAccent}" />
-        <text x="${footerPadX + footerAccentW + Math.round(baseUnit * 0.014)}" y="${footerMidY + Math.round(brandFontSize * 0.35)}" font-family="${fontFamily}" font-size="${brandFontSize}" font-weight="600" letter-spacing="0.8" fill="${hexToRgba('#FFFFFF', 0.92)}">${escapeXml(rawBottomBrand)}</text>
+        ${buildTextWithEmojisSvg({
+          text: rawBottomBrand,
+          x: footerPadX + footerAccentW + Math.round(baseUnit * 0.014),
+          y: footerMidY + Math.round(brandFontSize * 0.35),
+          fontFamily,
+          fontSize: brandFontSize,
+          fontWeight: 600,
+          letterSpacing: 0.8,
+          fill: hexToRgba('#FFFFFF', 0.92),
+          resolveEmojiUri,
+          measureTextWidth,
+        })}
       `
       : '';
 
@@ -1283,7 +1481,19 @@ export function buildOverlaySvg(
         <rect x="${tickerTrack.x}" y="${tickerTrack.y}" width="${tickerTrack.w}" height="1.5" fill="${hexToRgba(activeAccent, 0.45)}" />
         <rect x="${tickerLabelBox.x}" y="${tickerLabelBox.y}" width="${tickerLabelBox.w}" height="${tickerLabelBox.h}" fill="${labelBg}" />
         <rect x="${tickerLabelBox.x + tickerLabelBox.w - 3}" y="${tickerLabelBox.y}" width="3" height="${tickerLabelBox.h}" fill="${activeAccent}" />
-        <text x="${tickerLabelBox.x + Math.round(tickerLabelBox.w / 2)}" y="${tickerLabelBox.y + Math.round(tickerLabelBox.h / 2 + labelFontSize * 0.35)}" text-anchor="middle" font-family="${fontFamily}" font-size="${labelFontSize}" font-weight="700" letter-spacing="1.0" fill="${labelTextFill}">${escapeXml(rawLabelText)}</text>
+        ${buildTextWithEmojisSvg({
+          text: rawLabelText,
+          x: tickerLabelBox.x + Math.round(tickerLabelBox.w / 2),
+          y: tickerLabelBox.y + Math.round(tickerLabelBox.h / 2 + labelFontSize * 0.35),
+          fontFamily,
+          fontSize: labelFontSize,
+          fontWeight: 700,
+          letterSpacing: 1.0,
+          fill: labelTextFill,
+          textAnchor: 'middle',
+          resolveEmojiUri,
+          measureTextWidth,
+        })}
       </g>
     `;
   }
@@ -1323,7 +1533,11 @@ export function buildOverlaySvg(
  */
 export function buildTickerStripSvg(
   config: BroadcastConfig,
-  layout: BroadcastLayout
+  layout: BroadcastLayout,
+  options?: {
+    resolveEmojiUri?: EmojiUriResolver;
+    measureTextWidth?: TextWidthMeasurer;
+  }
 ): { svg: string; width: number; height: number } {
   const cleanText = (config.tickerText || '').trim().replace(/\s+/g, ' ');
   const isBreaking = config.broadcastMode === 'breaking';
@@ -1335,12 +1549,25 @@ export function buildTickerStripSvg(
   const sep = '   ◆   ';
   const padRight = Math.round(fontSize * 3.2);
   const estWidth = estimateTextWidthPx(cleanText, fontSize) + estimateTextWidthPx(sep, fontSize) + padRight + 40;
-  const width = Math.min(28000, Math.max(600, Math.ceil(estWidth * 1.08)));
+  const width = Math.min(28000, Math.max(600, Math.ceil(estWidth * 1.12)));
   const textY = Math.round(height / 2 + fontSize * 0.35);
+
+  const tickerTextSvg = buildTextWithEmojisSvg({
+    text: cleanText,
+    x: 20,
+    y: textY,
+    fontFamily: 'Liberation Sans, Noto Sans, DejaVu Sans, sans-serif',
+    fontSize,
+    fontWeight: 600,
+    fill: BRAND_COLORS.charcoal,
+    suffix: { text: sep, fill: sepColor },
+    resolveEmojiUri: options?.resolveEmojiUri,
+    measureTextWidth: options?.measureTextWidth,
+  });
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
   <rect x="0" y="0" width="${width}" height="${height}" fill="transparent" />
-  <text x="20" y="${textY}" font-family="Liberation Sans, Noto Sans, DejaVu Sans, sans-serif" font-size="${fontSize}" font-weight="600" fill="${BRAND_COLORS.charcoal}">${escapeXml(cleanText)}<tspan fill="${sepColor}">${sep}</tspan></text>
+  ${tickerTextSvg}
 </svg>`;
 
   return { svg, width, height };

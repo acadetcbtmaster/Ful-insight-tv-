@@ -9,6 +9,7 @@ import {
   buildTickerStripSvg,
   computeBroadcastLayout,
 } from '../src/shared/broadcast.ts';
+import { prepareBroadcastEmojiRenderOptions } from './emojiAssets.ts';
 
 export interface RenderedOverlays {
   layout: BroadcastLayout;
@@ -53,11 +54,14 @@ export async function renderBroadcastOverlays(
   }
 
   const layout = computeBroadcastLayout(config, { logoAspect });
+  const emojiOpts = await prepareBroadcastEmojiRenderOptions(config);
 
   const frameSvg = buildOverlaySvg(config, layout, {
     logoDataUri,
     logoAspect,
     omitTickerMotionText: true,
+    resolveEmojiUri: emojiOpts.resolveEmojiUri,
+    measureTextWidth: emojiOpts.measureTextWidth,
   });
 
   const framePngPath = path.join(jobDir, 'frame-overlay.png');
@@ -70,7 +74,10 @@ export async function renderBroadcastOverlays(
   let tickerStripWidth = 0;
 
   if (layout.tickerTrack && config.tickerEnabled && config.tickerText.trim().length > 0) {
-    const tickerData = buildTickerStripSvg(config, layout);
+    const tickerData = buildTickerStripSvg(config, layout, {
+      resolveEmojiUri: emojiOpts.resolveEmojiUri,
+      measureTextWidth: emojiOpts.measureTextWidth,
+    });
     const singleBuf = await sharp(Buffer.from(tickerData.svg), {
       density: 96,
       limitInputPixels: false,
