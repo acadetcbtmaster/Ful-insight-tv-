@@ -63,7 +63,7 @@ export async function renderBroadcastOverlays(
   const framePngPath = path.join(jobDir, 'frame-overlay.png');
   await sharp(Buffer.from(frameSvg), { density: 96 })
     .resize(layout.canvasW, layout.canvasH, { fit: 'fill' })
-    .png({ compressionLevel: 6 })
+    .png({ compressionLevel: 1 })
     .toFile(framePngPath);
 
   let tickerPngPath: string | null = null;
@@ -76,7 +76,7 @@ export async function renderBroadcastOverlays(
       limitInputPixels: false,
     })
       .resize(tickerData.width, layout.tickerTrack.h, { fit: 'fill' })
-      .png({ compressionLevel: 6 })
+      .png({ compressionLevel: 1 })
       .toBuffer();
 
     const meta = await sharp(singleBuf).metadata();

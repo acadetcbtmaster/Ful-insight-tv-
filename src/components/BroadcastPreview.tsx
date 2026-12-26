@@ -11,6 +11,7 @@ import {
   formatDuration,
   safeHex,
   type BroadcastConfig,
+  type ImageMetadata,
   type RenderJobInfo,
   type VideoMetadata,
 } from '../shared/broadcast';
@@ -21,7 +22,9 @@ export type PreviewMode = 'design' | 'output';
 interface BroadcastPreviewProps {
   config: BroadcastConfig;
   video: VideoMetadata | null;
+  image?: ImageMetadata | null;
   localPreviewUrl?: string | null;
+  localPreviewKind?: 'video' | 'image' | null;
   uploading?: boolean;
   uploadProgress?: number;
   logoPreviewUrl: string | null;
@@ -34,7 +37,9 @@ interface BroadcastPreviewProps {
 export function BroadcastPreview({
   config,
   video,
+  image = null,
   localPreviewUrl = null,
+  localPreviewKind = null,
   uploading = false,
   uploadProgress = 0,
   logoPreviewUrl,
@@ -78,17 +83,24 @@ export function BroadcastPreview({
     setServerPlaybackError(false);
   }, [video?.previewUrl]);
 
-  const useLocal = Boolean(localPreviewUrl && !localPlaybackFailed);
-  const activePreviewSrc = useLocal
-    ? localPreviewUrl
-    : video?.proxyStatus === 'generating'
-      ? null
-      : video?.previewUrl ?? null;
+  const isImageActive =
+    localPreviewKind === 'image' || Boolean(image && !video && localPreviewKind !== 'video');
+  const activeImageSrc = isImageActive ? localPreviewUrl || image?.previewUrl || null : null;
+
+  const useLocal = Boolean(!isImageActive && localPreviewUrl && !localPlaybackFailed);
+  const activePreviewSrc = isImageActive
+    ? null
+    : useLocal
+      ? localPreviewUrl
+      : video?.proxyStatus === 'generating'
+        ? null
+        : video?.previewUrl ?? null;
   const effectiveDurationSec =
     video && video.durationSec > 0 ? video.durationSec : Math.max(0, localDurationSec);
-  const isWaitingForProxy = Boolean(!useLocal && video && video.proxyStatus === 'generating');
-  const isWaitingForUnsupportedUpload = Boolean(localPlaybackFailed && !video && uploading);
-  const hasAnyVideo = Boolean(localPreviewUrl || video);
+  const isWaitingForProxy = Boolean(!isImageActive && !useLocal && video && video.proxyStatus === 'generating');
+  const isWaitingForUnsupportedUpload = Boolean(!isImageActive && localPlaybackFailed && !video && uploading);
+  const hasAnyVideo = Boolean(!isImageActive && (localPreviewUrl || video));
+  const completedIsImage = completedJob?.mediaType === 'image';
 
   // Measure live stage width accurately so ticker text scales identically to the rendered MP4
   useEffect(() => {
@@ -249,7 +261,7 @@ export function BroadcastPreview({
             }`}
           >
             <CheckCircle2 className="w-3.5 h-3.5" />
-            Final MP4
+            {completedIsImage ? 'Final Image' : 'Final MP4'}
           </button>
         </div>
       </div>
@@ -261,15 +273,41 @@ export function BroadcastPreview({
           style={{ aspectRatio: `${layout.canvasW} / ${layout.canvasH}`, backgroundColor: frameBgColor }}
         >
           {showRendered ? (
-            <RenderedVideoPlayer
-              streamUrl={completedJob.streamUrl!}
-              downloadUrl={completedJob.downloadUrl}
-              fileName={completedJob.outputFileName || 'FUL-Insight-TV.mp4'}
-            />
+            completedIsImage ? (
+              <img
+                src={completedJob.streamUrl!}
+                alt={completedJob.outputFileName || 'Rendered broadcast image'}
+                className="w-full h-full object-contain bg-black"
+              />
+            ) : (
+              <RenderedVideoPlayer
+                streamUrl={completedJob.streamUrl!}
+                downloadUrl={completedJob.downloadUrl}
+                fileName={completedJob.outputFileName || 'FUL-Insight-TV.mp4'}
+              />
+            )
           ) : (
             <>
               <div className="absolute overflow-hidden" style={videoBoxStyle}>
-                {hasAnyVideo ? (
+                {isImageActive && activeImageSrc ? (
+                  <>
+                    {config.videoFit === 'fit-blur' && (
+                      <img
+                        src={activeImageSrc}
+                        alt=""
+                        aria-hidden="true"
+                        className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-75 pointer-events-none select-none"
+                      />
+                    )}
+                    <img
+                      src={activeImageSrc}
+                      alt={image?.originalName || 'Selected image preview'}
+                      className={`relative w-full h-full select-none ${
+                        config.videoFit === 'fill-crop' ? 'object-cover' : 'object-contain'
+                      }`}
+                    />
+                  </>
+                ) : hasAnyVideo ? (
                   isWaitingForUnsupportedUpload ? (
                     <div
                       className="w-full h-full flex flex-col items-center justify-center text-center px-6"
@@ -402,34 +440,66 @@ export function BroadcastPreview({
                   className="absolute overflow-hidden flex items-center pointer-events-none select-none"
                   style={tickerTrackStyle}
                 >
-                  <div
-                    className="broadcast-ticker-track font-semibold leading-none"
-                    style={
-                      {
-                        '--ticker-duration': `${tickerDurationSec}s`,
+                  {isImageActive ? (
+                    <div
+                      className="whitespace-nowrap font-semibold leading-none px-3 truncate"
+                      style={{
                         color: BRAND_COLORS.charcoal,
                         fontSize: `${exactPreviewTickerPx}px`,
-                      } as React.CSSProperties
-                    }
-                  >
-                    <span className="pr-10">
+                      }}
+                    >
                       {config.tickerText.trim()}
                       <span className="mx-3" style={{ color: sepColor }}>
                         ◆
                       </span>
-                    </span>
-                    <span className="pr-10" aria-hidden="true">
-                      {config.tickerText.trim()}
-                      <span className="mx-3" style={{ color: sepColor }}>
-                        ◆
+                    </div>
+                  ) : (
+                    <div
+                      className="broadcast-ticker-track font-semibold leading-none"
+                      style={
+                        {
+                          '--ticker-duration': `${tickerDurationSec}s`,
+                          color: BRAND_COLORS.charcoal,
+                          fontSize: `${exactPreviewTickerPx}px`,
+                        } as React.CSSProperties
+                      }
+                    >
+                      <span className="pr-10">
+                        {config.tickerText.trim()}
+                        <span className="mx-3" style={{ color: sepColor }}>
+                          ◆
+                        </span>
                       </span>
-                    </span>
-                  </div>
+                      <span className="pr-10" aria-hidden="true">
+                        {config.tickerText.trim()}
+                        <span className="mx-3" style={{ color: sepColor }}>
+                          ◆
+                        </span>
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
             </>
           )}
         </div>
+
+        {!showRendered && isImageActive && uploading && (
+          <div className="mt-4 w-full max-w-2xl flex items-center gap-2.5 px-3 py-1.5 rounded-md bg-[#176B68]/25 border border-[#176B68]/45">
+            <Loader2 className="w-3.5 h-3.5 text-[#F4E7D4] animate-spin shrink-0" />
+            <span className="text-[11px] font-medium text-white/90 whitespace-nowrap tabular-nums">
+              {uploadProgress < 100
+                ? `Saving image for export · ${uploadProgress}%`
+                : 'Preparing high-resolution image…'}
+            </span>
+            <div className="flex-1 h-1.5 bg-white/15 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-[#B58A5A] transition-[width] duration-150 ease-out"
+                style={{ width: `${Math.max(5, uploadProgress)}%` }}
+              />
+            </div>
+          </div>
+        )}
 
         {!showRendered && activePreviewSrc && !isWaitingForProxy && !isWaitingForUnsupportedUpload && (useLocal || !serverPlaybackError) && (
           <div className="mt-4 w-full max-w-2xl space-y-2">

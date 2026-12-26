@@ -17,6 +17,8 @@ import {
   type BroadcastConfig,
   type BroadcastMode,
   type FrameDesignId,
+  type ImageMetadata,
+  type ImageOutputFormat,
   type LowerThirdPosition,
   type OutputQualityId,
   type SocialLinkItem,
@@ -34,9 +36,11 @@ import {
   probeVideo,
   resolveOutputFps,
   runFfmpegJob,
+  sanitizeFileName,
   serializeJob,
   type ActiveJobRecord,
 } from './server/ffmpegEngine.ts';
+import { renderFramedImage } from './server/imageRenderer.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -44,6 +48,7 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 // Env-configurable real-world upload & retention limits
 const MAX_VIDEO_MB = Math.max(50, Number(process.env.MAX_VIDEO_MB || 500));
 const MAX_VIDEO_BYTES = MAX_VIDEO_MB * 1024 * 1024;
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024; // 25 MB
 const MAX_VIDEO_MINUTES = Math.max(10, Number(process.env.MAX_VIDEO_MINUTES || 60));
 const MAX_LOGO_BYTES = 10 * 1024 * 1024; // 10 MB
 const MAX_CONCURRENT_JOBS = Math.max(1, Number(process.env.MAX_CONCURRENT_JOBS || 2));
@@ -52,13 +57,14 @@ const RETENTION_MS = Math.max(1, Number(process.env.RETENTION_HOURS || 6)) * 60 
 // Temporary media storage (outside relational DB, auto-cleaned & restart-resilient)
 const TMP_ROOT = path.resolve(process.cwd(), '.tmp', 'ful-insight-tv');
 const UPLOADS_DIR = path.join(TMP_ROOT, 'uploads');
+const IMAGES_DIR = path.join(TMP_ROOT, 'images');
 const PROXIES_DIR = path.join(TMP_ROOT, 'proxies');
 const LOGOS_DIR = path.join(TMP_ROOT, 'logos');
 const JOBS_DIR = path.join(TMP_ROOT, 'jobs');
 const OUTPUTS_DIR = path.join(TMP_ROOT, 'outputs');
 const STATE_FILE = path.join(TMP_ROOT, 'state.json');
 
-for (const dir of [UPLOADS_DIR, PROXIES_DIR, LOGOS_DIR, JOBS_DIR, OUTPUTS_DIR]) {
+for (const dir of [UPLOADS_DIR, IMAGES_DIR, PROXIES_DIR, LOGOS_DIR, JOBS_DIR, OUTPUTS_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -87,6 +93,12 @@ interface StoredVideo extends VideoMetadata {
   createdAtMs: number;
 }
 
+interface StoredImage extends ImageMetadata {
+  filePath: string;
+  mimeType: string;
+  createdAtMs: number;
+}
+
 interface StoredLogo {
   logoId: string;
   filePath: string;
@@ -95,11 +107,13 @@ interface StoredLogo {
 
 interface PersistedState {
   videos: StoredVideo[];
+  images?: StoredImage[];
   logos: StoredLogo[];
   jobs: Array<Omit<ActiveJobRecord, 'process' | 'cancelled'>>;
 }
 
 const videos = new Map<string, StoredVideo>();
+const images = new Map<string, StoredImage>();
 const logos = new Map<string, StoredLogo>();
 const jobs = new Map<string, ActiveJobRecord>();
 
@@ -117,6 +131,7 @@ async function writePersistedState(): Promise<void> {
   try {
     const payload: PersistedState = {
       videos: Array.from(videos.values()),
+      images: Array.from(images.values()),
       logos: Array.from(logos.values()),
       jobs: Array.from(jobs.values())
         .filter((j) => j.status === 'completed' || j.status === 'failed' || j.status === 'cancelled')
@@ -147,6 +162,13 @@ function loadPersistedState(): void {
             proxyStatus: hasProxy ? 'ready' : v.needsProxy ? 'failed' : 'none',
             previewUrl: hasProxy ? `/api/upload/${v.videoId}/proxy` : `/api/upload/${v.videoId}/stream`,
           });
+        }
+      }
+    }
+    if (Array.isArray(parsed.images)) {
+      for (const img of parsed.images) {
+        if (img && UUID_RE.test(img.imageId) && img.createdAtMs >= cutoff && fs.existsSync(img.filePath)) {
+          images.set(img.imageId, img);
         }
       }
     }
@@ -376,7 +398,7 @@ function streamVideoWithRanges(req: Request, res: Response, filePath: string, co
     res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
     res.setHeader('Content-Length', end - start + 1);
     res.setHeader('Content-Type', contentType);
-    const stream = fs.createReadStream(filePath, { start, end });
+    const stream = fs.createReadStream(filePath, { start, end, highWaterMark: 256 * 1024 });
     stream.on('error', () => {
       if (!res.headersSent) res.status(500).end();
       else res.destroy();
@@ -388,7 +410,7 @@ function streamVideoWithRanges(req: Request, res: Response, filePath: string, co
 
   res.setHeader('Content-Length', fileSize);
   res.setHeader('Content-Type', contentType);
-  const stream = fs.createReadStream(filePath);
+  const stream = fs.createReadStream(filePath, { highWaterMark: 256 * 1024 });
   stream.on('error', () => {
     if (!res.headersSent) res.status(500).end();
     else res.destroy();
@@ -423,6 +445,21 @@ const uploadVideo = multer({
   },
 });
 
+// Configure memory upload for source broadcast images (re-encoded safely via sharp)
+const uploadSourceImage = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_IMAGE_BYTES, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const isImageMime = (file.mimetype || '').startsWith('image/') && file.mimetype !== 'image/svg+xml';
+    if (isImageMime || ALLOWED_IMAGE_EXTS.has(ext)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Unsupported image format. Please select a PNG, JPG, WebP, GIF, AVIF, or TIFF image.'));
+    }
+  },
+});
+
 // Configure memory upload for logo images so sharp re-encodes safely to PNG
 const uploadLogo = multer({
   storage: multer.memoryStorage(),
@@ -449,6 +486,13 @@ async function runCleanup(): Promise<void> {
       changed = true;
       await fsp.rm(v.filePath, { force: true }).catch(() => {});
       if (v.proxyPath) await fsp.rm(v.proxyPath, { force: true }).catch(() => {});
+    }
+  }
+  for (const [id, img] of images) {
+    if (img.createdAtMs < cutoff) {
+      images.delete(id);
+      changed = true;
+      await fsp.rm(img.filePath, { force: true }).catch(() => {});
     }
   }
   for (const [id, l] of logos) {
@@ -635,6 +679,95 @@ async function createApp() {
     res.json({ deleted: true });
   });
 
+  // Upload ANY real image (PNG, JPG, WebP, GIF, AVIF, TIFF) and auto-orient safely via sharp
+  app.post('/api/upload-image', uploadSourceImage.single('image'), async (req, res) => {
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'Please select an image file to upload.' });
+      return;
+    }
+
+    const imageId = crypto.randomUUID();
+    const outPath = resolveConfined(IMAGES_DIR, `${imageId}.png`);
+    if (!outPath) {
+      res.status(400).json({ error: 'Invalid image path.' });
+      return;
+    }
+
+    try {
+      const metaIn = await sharp(file.buffer).metadata();
+      if (!metaIn.width || !metaIn.height) {
+        res.status(400).json({ error: 'Invalid image dimensions.' });
+        return;
+      }
+      // Auto-orient phone photos & cap absurdly huge dimensions at 4096px for fast crisp output
+      const info = await sharp(file.buffer)
+        .rotate()
+        .resize(4096, 4096, { fit: 'inside', withoutEnlargement: true })
+        .png({ compressionLevel: 2 })
+        .toFile(outPath);
+
+      const safeName = path.basename(file.originalname || 'uploaded-image.png').slice(0, 140);
+      const record: StoredImage = {
+        imageId,
+        originalName: safeName,
+        width: info.width,
+        height: info.height,
+        sizeBytes: file.size,
+        format: (metaIn.format || 'png').toUpperCase(),
+        previewUrl: `/api/upload-image/${imageId}/file`,
+        filePath: outPath,
+        mimeType: 'image/png',
+        createdAtMs: Date.now(),
+      };
+      images.set(imageId, record);
+      schedulePersistState();
+      const { filePath: _fp, mimeType: _mt, createdAtMs: _ts, ...publicMeta } = record;
+      res.status(201).json(publicMeta);
+    } catch {
+      await fsp.rm(outPath, { force: true }).catch(() => {});
+      res.status(400).json({ error: 'Invalid image file. Please upload a valid PNG, JPG, WebP, GIF, AVIF, or TIFF image.' });
+    }
+  });
+
+  app.get('/api/upload-image/:imageId/file', (req, res) => {
+    const { imageId } = req.params;
+    if (!UUID_RE.test(imageId)) {
+      res.status(400).json({ error: 'Invalid image ID.' });
+      return;
+    }
+    const record = images.get(imageId);
+    if (!record || !fs.existsSync(record.filePath)) {
+      res.status(404).json({ error: 'Uploaded image not found or expired.' });
+      return;
+    }
+    res.setHeader('Content-Type', record.mimeType || 'image/png');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    const stream = fs.createReadStream(record.filePath, { highWaterMark: 256 * 1024 });
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.destroy();
+    });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  });
+
+  app.delete('/api/upload-image/:imageId', async (req, res) => {
+    const { imageId } = req.params;
+    if (!UUID_RE.test(imageId)) {
+      res.status(400).json({ error: 'Invalid image ID.' });
+      return;
+    }
+    const record = images.get(imageId);
+    if (record) {
+      images.delete(imageId);
+      schedulePersistState();
+      await fsp.rm(record.filePath, { force: true }).catch(() => {});
+    }
+    res.json({ deleted: true });
+  });
+
   // Upload and safely re-encode custom TV station logo to PNG (auto-rotated for phone photos)
   app.post('/api/logo', uploadLogo.single('logo'), async (req, res) => {
     const file = req.file;
@@ -788,6 +921,80 @@ async function createApp() {
     res.status(202).json(serializeJob(job));
   });
 
+  // Generate a high-resolution framed broadcast image (PNG or JPG) instantaneously via sharp
+  app.post('/api/generate-image', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const imageId = typeof body.imageId === 'string' ? body.imageId.trim() : '';
+    const format: ImageOutputFormat = body.format === 'jpg' ? 'jpg' : 'png';
+
+    if (!UUID_RE.test(imageId)) {
+      res.status(400).json({ error: 'Please upload an image before generating.' });
+      return;
+    }
+    const imageRecord = images.get(imageId);
+    if (!imageRecord || !fs.existsSync(imageRecord.filePath)) {
+      res.status(404).json({ error: 'Uploaded image was not found or has expired. Please upload it again.' });
+      return;
+    }
+
+    const config = validateConfig(body.config);
+    const logoPath = config.logoId ? logos.get(config.logoId)?.filePath ?? null : null;
+    const jobId = crypto.randomUUID();
+    const ext = format === 'jpg' ? 'jpg' : 'png';
+    const outputPath = resolveConfined(OUTPUTS_DIR, `${jobId}.${ext}`);
+    const jobDir = resolveConfined(JOBS_DIR, jobId);
+    if (!outputPath || !jobDir) {
+      res.status(500).json({ error: 'Could not initialize image export workspace.' });
+      return;
+    }
+
+    try {
+      const rendered = await renderFramedImage(imageRecord.filePath, config, outputPath, format, logoPath);
+      const stamp = crypto.createHash('sha256').update(jobId).digest('hex').slice(0, 6);
+      const cleanStation = sanitizeFileName(config.stationName || 'FUL-Insight-TV');
+      const qualityTag = config.quality === 'hd-720' ? '720p' : '1080p';
+      const outputFileName = `${cleanStation}-${config.aspectRatio.replace(':', 'x')}-${qualityTag}-${stamp}.${ext}`;
+      const nowIso = new Date().toISOString();
+
+      const job: ActiveJobRecord = {
+        jobId,
+        mediaType: 'image',
+        outputFormat: format,
+        status: 'completed',
+        progress: 100,
+        stageLabel: `Broadcast ${format.toUpperCase()} image ready to preview and download`,
+        warningMessage: null,
+        currentTimeSec: 0,
+        durationSec: 0,
+        speed: null,
+        etaSec: 0,
+        errorMessage: null,
+        outputSizeBytes: rendered.sizeBytes,
+        outputFileName,
+        streamUrl: `/api/jobs/${jobId}/image`,
+        downloadUrl: `/api/jobs/${jobId}/download`,
+        width: rendered.width,
+        height: rendered.height,
+        quality: config.quality,
+        fps: 0,
+        createdAt: nowIso,
+        completedAt: nowIso,
+        videoPath: imageRecord.filePath,
+        jobDir,
+        outputPath,
+        process: null,
+        cancelled: false,
+      };
+      jobs.set(jobId, job);
+      schedulePersistState();
+      res.status(201).json(serializeJob(job));
+    } catch (err) {
+      await fsp.rm(outputPath, { force: true }).catch(() => {});
+      const message = err instanceof Error ? err.message : 'Could not render the framed broadcast image.';
+      res.status(500).json({ error: message });
+    }
+  });
+
   app.get('/api/jobs/:jobId', (req, res) => {
     const { jobId } = req.params;
     if (!UUID_RE.test(jobId)) {
@@ -859,6 +1066,30 @@ async function createApp() {
     streamVideoWithRanges(req, res, job.outputPath, 'video/mp4');
   });
 
+  app.get('/api/jobs/:jobId/image', (req, res) => {
+    const { jobId } = req.params;
+    if (!UUID_RE.test(jobId)) {
+      res.status(400).json({ error: 'Invalid job ID.' });
+      return;
+    }
+    const job = jobs.get(jobId);
+    if (!job || job.status !== 'completed' || job.mediaType !== 'image' || !fs.existsSync(job.outputPath)) {
+      res.status(404).json({ error: 'Rendered image is not available yet.' });
+      return;
+    }
+    const mime = job.outputFormat === 'jpg' ? 'image/jpeg' : 'image/png';
+    res.setHeader('Content-Type', mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    const stream = fs.createReadStream(job.outputPath, { highWaterMark: 256 * 1024 });
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.destroy();
+    });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  });
+
   app.get('/api/jobs/:jobId/download', (req, res) => {
     const { jobId } = req.params;
     if (!UUID_RE.test(jobId)) {
@@ -867,12 +1098,18 @@ async function createApp() {
     }
     const job = jobs.get(jobId);
     if (!job || job.status !== 'completed' || !fs.existsSync(job.outputPath)) {
-      res.status(404).json({ error: 'Rendered video is not available for download.' });
+      res.status(404).json({ error: 'Rendered file is not available for download.' });
       return;
     }
-    const fileName = job.outputFileName || 'FUL-Insight-TV.mp4';
+    const isImage = job.mediaType === 'image';
+    const contentType = isImage
+      ? job.outputFormat === 'jpg'
+        ? 'image/jpeg'
+        : 'image/png'
+      : 'video/mp4';
+    const fileName = job.outputFileName || (isImage ? 'FUL-Insight-TV.png' : 'FUL-Insight-TV.mp4');
     const stat = fs.statSync(job.outputPath);
-    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Content-Type', contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader(
@@ -880,7 +1117,7 @@ async function createApp() {
       `attachment; filename="${fileName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`
     );
     res.setHeader('Content-Length', stat.size);
-    const stream = fs.createReadStream(job.outputPath);
+    const stream = fs.createReadStream(job.outputPath, { highWaterMark: 256 * 1024 });
     stream.on('error', () => {
       if (!res.headersSent) res.status(500).end();
       else res.destroy();
@@ -901,7 +1138,9 @@ async function createApp() {
           error:
             req.path === '/api/logo'
               ? 'Logo must be 10 MB or smaller.'
-              : `Video file must be ${MAX_VIDEO_MB} MB or smaller.`,
+              : req.path === '/api/upload-image'
+                ? 'Image must be 25 MB or smaller.'
+                : `Video file must be ${MAX_VIDEO_MB} MB or smaller.`,
         });
         return;
       }

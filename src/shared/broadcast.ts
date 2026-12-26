@@ -86,6 +86,18 @@ export interface VideoMetadata {
   proxyStatus: 'none' | 'generating' | 'ready' | 'failed';
 }
 
+export type ImageOutputFormat = 'png' | 'jpg';
+
+export interface ImageMetadata {
+  imageId: string;
+  originalName: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  format: string;
+  previewUrl: string;
+}
+
 export type JobStatus =
   | 'queued'
   | 'rendering_graphics'
@@ -96,6 +108,8 @@ export type JobStatus =
 
 export interface RenderJobInfo {
   jobId: string;
+  mediaType?: 'video' | 'image';
+  outputFormat?: 'mp4' | 'png' | 'jpg';
   status: JobStatus;
   progress: number;
   stageLabel: string;
@@ -313,13 +327,13 @@ export const OUTPUT_QUALITY_PROFILES: Record<
   'hd-720': {
     label: 'Standard HD (720p)',
     shortLabel: '720p HD',
-    description: 'Sharp 720p · Fast sharing on WhatsApp & social media',
-    crf: 20,
-    preset: 'veryfast',
-    audioBitrate: '192k',
+    description: 'Sharp 720p · Ultra-fast export & download for WhatsApp & social',
+    crf: 21,
+    preset: 'superfast',
+    audioBitrate: '160k',
     audioRate: 48000,
-    maxrate: '6500k',
-    bufsize: '13000k',
+    maxrate: '4500k',
+    bufsize: '9000k',
     dimensions: {
       '16:9': { w: 1280, h: 720 },
       '9:16': { w: 720, h: 1280 },
@@ -330,13 +344,13 @@ export const OUTPUT_QUALITY_PROFILES: Record<
   'fhd-1080': {
     label: 'Full HD (1080p)',
     shortLabel: '1080p Full HD',
-    description: 'High-quality crisp broadcast · Recommended for download & sharing',
-    crf: 18,
-    preset: 'faster',
-    audioBitrate: '256k',
+    description: 'Crisp Full HD · Fast export & download · Recommended default',
+    crf: 20,
+    preset: 'veryfast',
+    audioBitrate: '192k',
     audioRate: 48000,
-    maxrate: '12000k',
-    bufsize: '24000k',
+    maxrate: '8000k',
+    bufsize: '16000k',
     dimensions: {
       '16:9': { w: 1920, h: 1080 },
       '9:16': { w: 1080, h: 1920 },
@@ -347,13 +361,13 @@ export const OUTPUT_QUALITY_PROFILES: Record<
   'broadcast-max': {
     label: 'Broadcast Max (1080p+)',
     shortLabel: '1080p Max',
-    description: 'Studio master sharpness · Maximum bitrate & 320k audio',
-    crf: 16,
-    preset: 'medium',
-    audioBitrate: '320k',
+    description: 'High-bitrate studio master · Sharp detail & rich 256k audio',
+    crf: 18,
+    preset: 'faster',
+    audioBitrate: '256k',
     audioRate: 48000,
-    maxrate: '18000k',
-    bufsize: '36000k',
+    maxrate: '13000k',
+    bufsize: '26000k',
     dimensions: {
       '16:9': { w: 1920, h: 1080 },
       '9:16': { w: 1080, h: 1920 },

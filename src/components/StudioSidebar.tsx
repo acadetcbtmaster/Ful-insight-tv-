@@ -30,7 +30,7 @@ export interface StudioSectionMeta {
 }
 
 export const STUDIO_SECTIONS: StudioSectionMeta[] = [
-  { id: 'media', label: 'Media', shortDesc: 'Upload video', icon: Film },
+  { id: 'media', label: 'Media', shortDesc: 'Video or image', icon: Film },
   { id: 'mode', label: 'Mode', shortDesc: 'Broadcast style', icon: Tv },
   { id: 'logo', label: 'Logo', shortDesc: 'Size & opacity', icon: ImageIcon },
   { id: 'titles', label: 'Titles', shortDesc: 'Lower-third text', icon: Type },
@@ -38,7 +38,7 @@ export const STUDIO_SECTIONS: StudioSectionMeta[] = [
   { id: 'ticker', label: 'Ticker', shortDesc: 'Scrolling bar', icon: ScrollText },
   { id: 'frame', label: 'Frame', shortDesc: 'Layout & ratio', icon: LayoutTemplate },
   { id: 'colors', label: 'Colors', shortDesc: 'Brand palette', icon: Palette },
-  { id: 'export', label: 'Export', shortDesc: 'Quality & audio', icon: SlidersHorizontal },
+  { id: 'export', label: 'Export', shortDesc: 'Quality & format', icon: SlidersHorizontal },
 ];
 
 interface StudioSidebarProps {

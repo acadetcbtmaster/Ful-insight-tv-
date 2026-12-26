@@ -1,30 +1,51 @@
+export type VerifiedMediaFormat = 'mp4' | 'png' | 'jpg';
+
 export interface VerifiedDownloadResult {
   blob: Blob;
   url: string;
   fileName: string;
+  mimeType: string;
+}
+
+function getMimeType(format: VerifiedMediaFormat): string {
+  if (format === 'png') return 'image/png';
+  if (format === 'jpg') return 'image/jpeg';
+  return 'video/mp4';
 }
 
 /**
- * Checks whether the first 64 bytes look like a real ISO BMFF / MP4 video (contains 'ftyp').
- * Guarantees we never save an HTML auth/error page disguised as an .mp4 file.
+ * Checks real binary file signatures so an HTML auth/cookie-check page can never
+ * be saved disguised as an MP4 video, PNG image, or JPEG image.
  */
-async function isValidMp4Blob(blob: Blob): Promise<boolean> {
+async function isValidMediaBlob(blob: Blob, format: VerifiedMediaFormat): Promise<boolean> {
   if (blob.size < 32) return false;
   const head = new Uint8Array(await blob.slice(0, 64).arrayBuffer());
+  if (format === 'png') {
+    return (
+      head[0] === 0x89 &&
+      head[1] === 0x50 &&
+      head[2] === 0x4e &&
+      head[3] === 0x47
+    );
+  }
+  if (format === 'jpg') {
+    return head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+  }
   const text = String.fromCharCode(...head);
   return text.includes('ftyp');
 }
 
 /**
- * Fetches an MP4 inside the authenticated app context (preventing reverse-proxy
- * "Cookie check" HTML pages from being saved as .mp4 on mobile browsers),
- * reports real download progress, validates the binary MP4 header, and returns
- * a local Blob object URL ready for saving or native playback.
+ * Fetches an MP4 video or PNG/JPG image inside the authenticated app context
+ * (preventing reverse-proxy "Cookie check" HTML pages from being saved as media),
+ * reports live percentage and MB/s speed, validates the binary header, and returns
+ * a local Blob object URL ready for instant saving or native mobile sharing.
  */
-export async function fetchVerifiedMp4Blob(
+export async function fetchVerifiedMediaBlob(
   downloadUrl: string,
   fileName: string,
-  onProgress?: (percent: number | null) => void
+  format: VerifiedMediaFormat,
+  onProgress?: (percent: number | null, mbPerSec?: number | null) => void
 ): Promise<VerifiedDownloadResult> {
   const res = await fetch(downloadUrl, {
     method: 'GET',
@@ -46,10 +67,11 @@ export async function fetchVerifiedMp4Blob(
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
   if (contentType.includes('text/html') || contentType.includes('application/json')) {
     throw new Error(
-      'Your browser blocked the direct video download with a security cookie check. Please reopen the app in a full browser tab and tap Download again.'
+      'Your browser blocked the direct download with a security cookie check. Please reopen the app in a full browser tab and tap Download again.'
     );
   }
 
+  const expectedMime = getMimeType(format);
   const totalBytes = Number(res.headers.get('content-length') || 0);
   let blob: Blob;
 
@@ -57,6 +79,8 @@ export async function fetchVerifiedMp4Blob(
     const reader = res.body.getReader();
     const chunks: BlobPart[] = [];
     let received = 0;
+    const startedAt = performance.now();
+    let lastEmit = 0;
 
     while (true) {
       const { done, value } = await reader.read();
@@ -64,32 +88,51 @@ export async function fetchVerifiedMp4Blob(
       if (value) {
         chunks.push(value);
         received += value.byteLength;
-        onProgress?.(Math.min(100, Math.round((received / totalBytes) * 100)));
+        const now = performance.now();
+        if (onProgress && (now - lastEmit >= 80 || received >= totalBytes)) {
+          lastEmit = now;
+          const elapsedSec = Math.max(0.05, (now - startedAt) / 1000);
+          const mbPerSec = (received / (1024 * 1024)) / elapsedSec;
+          onProgress(Math.min(100, Math.round((received / totalBytes) * 100)), mbPerSec);
+        }
       }
     }
-    blob = new Blob(chunks, { type: 'video/mp4' });
+    blob = new Blob(chunks, { type: expectedMime });
   } else {
-    onProgress?.(null);
+    onProgress?.(null, null);
     blob = await res.blob();
-    if (blob.type !== 'video/mp4') {
-      blob = new Blob([blob], { type: 'video/mp4' });
+    if (blob.type !== expectedMime) {
+      blob = new Blob([blob], { type: expectedMime });
     }
   }
 
-  const valid = await isValidMp4Blob(blob);
+  const valid = await isValidMediaBlob(blob, format);
   if (!valid) {
+    const label = format.toUpperCase();
     throw new Error(
-      'The downloaded file was not a valid playable MP4 (your browser may have intercepted it). Please open the app directly in Chrome or Safari and try again.'
+      `The downloaded file was not a valid ${label} file (your browser may have intercepted it). Please open the app directly in Chrome or Safari and try again.`
     );
   }
 
-  const safeName = fileName.toLowerCase().endsWith('.mp4') ? fileName : `${fileName}.mp4`;
+  const ext = `.${format}`;
+  const safeName = fileName.toLowerCase().endsWith(ext) ? fileName : `${fileName}${ext}`;
   const url = URL.createObjectURL(blob);
-  return { blob, url, fileName: safeName };
+  return { blob, url, fileName: safeName, mimeType: expectedMime };
 }
 
 /**
- * Triggers a reliable client-side save of a real MP4 Blob URL.
+ * Backwards-compatible wrapper for MP4 video downloads and playback.
+ */
+export function fetchVerifiedMp4Blob(
+  downloadUrl: string,
+  fileName: string,
+  onProgress?: (percent: number | null, mbPerSec?: number | null) => void
+): Promise<VerifiedDownloadResult> {
+  return fetchVerifiedMediaBlob(downloadUrl, fileName, 'mp4', onProgress);
+}
+
+/**
+ * Triggers a reliable client-side save of a real MP4/PNG/JPG Blob URL.
  */
 export function triggerBlobSave(blobUrl: string, fileName: string): void {
   const link = document.createElement('a');
@@ -103,24 +146,34 @@ export function triggerBlobSave(blobUrl: string, fileName: string): void {
 }
 
 /**
- * Checks whether the current mobile browser supports sharing a real MP4 File
- * straight to Gallery, Files, or WhatsApp.
+ * Checks whether the current mobile browser supports sharing a real media File
+ * straight to Photos, Gallery, Files, or WhatsApp.
  */
-export function canShareVideoFile(): boolean {
+export function canShareMediaFile(format: VerifiedMediaFormat = 'mp4'): boolean {
   try {
     if (typeof navigator === 'undefined' || !navigator.share || !navigator.canShare) {
       return false;
     }
-    const probe = new File([new Uint8Array([0])], 'probe.mp4', { type: 'video/mp4' });
+    const mime = getMimeType(format);
+    const probe = new File([new Uint8Array([0])], `probe.${format}`, { type: mime });
     return navigator.canShare({ files: [probe] });
   } catch {
     return false;
   }
 }
 
-export async function shareMp4File(blob: Blob, fileName: string, title: string): Promise<boolean> {
+export function canShareVideoFile(): boolean {
+  return canShareMediaFile('mp4');
+}
+
+export async function shareMediaFile(
+  blob: Blob,
+  fileName: string,
+  title: string,
+  mimeType: string
+): Promise<boolean> {
   if (!navigator.share) return false;
-  const file = new File([blob], fileName, { type: 'video/mp4' });
+  const file = new File([blob], fileName, { type: mimeType });
   if (navigator.canShare && !navigator.canShare({ files: [file] })) {
     return false;
   }
@@ -129,4 +182,8 @@ export async function shareMp4File(blob: Blob, fileName: string, title: string):
     files: [file],
   });
   return true;
+}
+
+export function shareMp4File(blob: Blob, fileName: string, title: string): Promise<boolean> {
+  return shareMediaFile(blob, fileName, title, 'video/mp4');
 }

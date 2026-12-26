@@ -27,6 +27,8 @@ import {
   type BroadcastConfig,
   type BroadcastMode,
   type FrameDesignId,
+  type ImageMetadata,
+  type ImageOutputFormat,
   type LowerThirdPosition,
   type OutputQualityId,
   type SocialLinkItem,
@@ -45,7 +47,10 @@ interface StudioSectionEditorProps {
   activeSection: StudioSectionId;
   config: BroadcastConfig;
   video: VideoMetadata | null;
+  image?: ImageMetadata | null;
   localPreviewUrl?: string | null;
+  localPreviewKind?: 'video' | 'image' | null;
+  imageFormat?: ImageOutputFormat;
   uploading: boolean;
   uploadProgress: number;
   uploadError: string | null;
@@ -56,6 +61,7 @@ interface StudioSectionEditorProps {
   logoError: string | null;
   onSelectSection: (id: StudioSectionId) => void;
   onChange: (patch: Partial<BroadcastConfig>) => void;
+  onChangeImageFormat?: (fmt: ImageOutputFormat) => void;
   onSelectVideo: (file: File) => void;
   onRemoveVideo: () => void;
   onUploadLogo: (file: File) => void;
@@ -158,7 +164,10 @@ export function StudioSectionEditor({
   activeSection,
   config,
   video,
+  image = null,
   localPreviewUrl,
+  localPreviewKind = null,
+  imageFormat = 'png',
   uploading,
   uploadProgress,
   uploadError,
@@ -169,6 +178,7 @@ export function StudioSectionEditor({
   logoError,
   onSelectSection,
   onChange,
+  onChangeImageFormat,
   onSelectVideo,
   onRemoveVideo,
   onUploadLogo,
@@ -267,7 +277,9 @@ export function StudioSectionEditor({
           <UploadPanel
             embedded
             video={video}
+            image={image}
             localPreviewUrl={localPreviewUrl}
+            localPreviewKind={localPreviewKind}
             uploading={uploading}
             uploadProgress={uploadProgress}
             uploadError={uploadError}
@@ -1109,7 +1121,7 @@ export function StudioSectionEditor({
             </div>
 
             <div>
-              <span className={labelCls}>Source Video Framing</span>
+              <span className={labelCls}>Source Media Framing</span>
               <div className="grid grid-cols-3 gap-1 p-1 bg-[#EFF3F3] rounded-lg">
                 {(
                   [
@@ -1299,59 +1311,92 @@ export function StudioSectionEditor({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            {image || localPreviewKind === 'image' ? (
               <div>
-                <span className={labelCls}>Frame Rate</span>
-                <div className="grid grid-cols-3 gap-1 p-1 bg-[#EFF3F3] rounded-lg">
+                <span className={labelCls}>Image Output Format</span>
+                <div className="grid grid-cols-2 gap-2">
                   {(
                     [
-                      { id: 'source', label: 'Match' },
-                      { id: '30', label: '30 fps' },
-                      { id: '60', label: '60 fps' },
-                    ] as Array<{ id: TargetFpsId; label: string }>
-                  ).map((fpsOpt) => (
-                    <button
-                      key={fpsOpt.id}
-                      type="button"
-                      onClick={() => onChange({ targetFps: fpsOpt.id })}
-                      className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                        config.targetFps === fpsOpt.id
-                          ? 'bg-white text-[#0B3433] shadow-sm'
-                          : 'text-[#475E63] hover:text-[#0D2024]'
-                      }`}
-                    >
-                      {fpsOpt.label}
-                    </button>
-                  ))}
+                      { id: 'png', label: 'PNG (Lossless)', desc: 'Sharpest text, logos & graphics' },
+                      { id: 'jpg', label: 'JPG (Compact)', desc: 'Smaller size for WhatsApp & social' },
+                    ] as Array<{ id: ImageOutputFormat; label: string; desc: string }>
+                  ).map((opt) => {
+                    const active = imageFormat === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onChangeImageFormat?.(opt.id)}
+                        className={`text-left px-3 py-2.5 rounded-lg border transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#0B3433] bg-[#0B3433] text-white'
+                            : 'border-[#D4DFDF] bg-white text-[#0D2024] hover:bg-[#F7F9F9]'
+                        }`}
+                      >
+                        <div className="text-xs font-bold">{opt.label}</div>
+                        <div className={`text-[11px] mt-0.5 ${active ? 'text-white/75' : 'text-[#546B70]'}`}>
+                          {opt.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <span className={labelCls}>Frame Rate</span>
+                  <div className="grid grid-cols-3 gap-1 p-1 bg-[#EFF3F3] rounded-lg">
+                    {(
+                      [
+                        { id: 'source', label: 'Match' },
+                        { id: '30', label: '30 fps' },
+                        { id: '60', label: '60 fps' },
+                      ] as Array<{ id: TargetFpsId; label: string }>
+                    ).map((fpsOpt) => (
+                      <button
+                        key={fpsOpt.id}
+                        type="button"
+                        onClick={() => onChange({ targetFps: fpsOpt.id })}
+                        className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                          config.targetFps === fpsOpt.id
+                            ? 'bg-white text-[#0B3433] shadow-sm'
+                            : 'text-[#475E63] hover:text-[#0D2024]'
+                        }`}
+                      >
+                        {fpsOpt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
-              <div>
-                <span className={labelCls}>Audio Processing</span>
-                <div className="grid grid-cols-3 gap-1 p-1 bg-[#EFF3F3] rounded-lg">
-                  {(
-                    [
-                      { id: 'original', label: 'Original' },
-                      { id: 'normalize', label: 'Boost' },
-                      { id: 'mute', label: 'Mute' },
-                    ] as Array<{ id: AudioModeId; label: string }>
-                  ).map((aOpt) => (
-                    <button
-                      key={aOpt.id}
-                      type="button"
-                      onClick={() => onChange({ audioMode: aOpt.id })}
-                      className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                        config.audioMode === aOpt.id
-                          ? 'bg-white text-[#0B3433] shadow-sm'
-                          : 'text-[#475E63] hover:text-[#0D2024]'
-                      }`}
-                    >
-                      {aOpt.label}
-                    </button>
-                  ))}
+                <div>
+                  <span className={labelCls}>Audio Processing</span>
+                  <div className="grid grid-cols-3 gap-1 p-1 bg-[#EFF3F3] rounded-lg">
+                    {(
+                      [
+                        { id: 'original', label: 'Original' },
+                        { id: 'normalize', label: 'Boost' },
+                        { id: 'mute', label: 'Mute' },
+                      ] as Array<{ id: AudioModeId; label: string }>
+                    ).map((aOpt) => (
+                      <button
+                        key={aOpt.id}
+                        type="button"
+                        onClick={() => onChange({ audioMode: aOpt.id })}
+                        className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                          config.audioMode === aOpt.id
+                            ? 'bg-white text-[#0B3433] shadow-sm'
+                            : 'text-[#475E63] hover:text-[#0D2024]'
+                        }`}
+                      >
+                        {aOpt.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
           </div>
         )}
       </div>

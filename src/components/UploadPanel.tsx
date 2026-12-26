@@ -1,11 +1,28 @@
 import React, { useRef, useState } from 'react';
-import { Film, UploadCloud, RefreshCw, Trash2, AlertCircle, Volume2, VolumeX, Loader2 } from 'lucide-react';
-import { formatBytes, formatDuration, type VideoMetadata } from '../shared/broadcast';
+import {
+  Film,
+  Image as ImageIcon,
+  UploadCloud,
+  RefreshCw,
+  Trash2,
+  AlertCircle,
+  Volume2,
+  VolumeX,
+  Loader2,
+} from 'lucide-react';
+import {
+  formatBytes,
+  formatDuration,
+  type ImageMetadata,
+  type VideoMetadata,
+} from '../shared/broadcast';
 
 interface UploadPanelProps {
   embedded?: boolean;
   video: VideoMetadata | null;
+  image?: ImageMetadata | null;
   localPreviewUrl?: string | null;
+  localPreviewKind?: 'video' | 'image' | null;
   uploading: boolean;
   uploadProgress: number;
   uploadError: string | null;
@@ -18,7 +35,9 @@ interface UploadPanelProps {
 export function UploadPanel({
   embedded = false,
   video,
+  image = null,
   localPreviewUrl = null,
+  localPreviewKind = null,
   uploading,
   uploadProgress,
   uploadError,
@@ -44,25 +63,27 @@ export function UploadPanel({
   };
 
   const maxLabel = formatBytes(maxVideoBytes);
+  const hasMedia = Boolean(video || image);
+  const isImageUpload = localPreviewKind === 'image';
 
   return (
     <section
       id="upload"
-      aria-label="Video Upload"
+      aria-label="Media Upload"
       className={embedded ? '' : 'bg-white border border-[#D4DFDF] rounded-xl p-5'}
     >
       <div className="flex items-center justify-between gap-3 mb-4">
         <div>
           {!embedded && (
             <h2 className="text-[15px] font-bold text-[#0D2024] tracking-tight">
-              Source Video
+              Source Media
             </h2>
           )}
           <p className={`text-xs text-[#546B70] ${embedded ? '' : 'mt-0.5'}`}>
-            MP4, MOV, MKV, AVI, WebM, 3GP, WMV, FLV, TS, MPG · Max {maxLabel}
+            Videos (max {maxLabel}) &amp; Images (JPG, PNG, WebP, GIF, AVIF · max 25 MB)
           </p>
         </div>
-        {video && !uploading && (
+        {hasMedia && !uploading && (
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
@@ -77,7 +98,7 @@ export function UploadPanel({
               type="button"
               onClick={onRemoveVideo}
               disabled={disabled}
-              aria-label="Remove uploaded video"
+              aria-label="Remove uploaded media"
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-[#B91C1C] bg-[#FEF2F2] hover:bg-[#FEE2E2] rounded-lg transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -90,7 +111,7 @@ export function UploadPanel({
       <input
         ref={inputRef}
         type="file"
-        accept="video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi,.3gp,.3g2,.ogv,.flv,.wmv,.ts,.mts,.m2ts,.mpg,.mpeg,.vob,.asf,.f4v,.divx"
+        accept="video/*,image/png,image/jpeg,image/webp,image/gif,image/avif,image/tiff,.mp4,.mov,.m4v,.webm,.mkv,.avi,.3gp,.3g2,.ogv,.flv,.wmv,.ts,.mts,.m2ts,.mpg,.mpeg,.vob,.asf,.f4v,.divx,.png,.jpg,.jpeg,.webp,.gif,.avif,.tif,.tiff"
         onChange={(e) => handleFiles(e.target.files)}
         className="hidden"
       />
@@ -100,24 +121,36 @@ export function UploadPanel({
           <div className="flex items-center gap-3">
             {localPreviewUrl && (
               <div className="w-20 h-14 bg-[#071F24] rounded-md overflow-hidden shrink-0 border border-[#C6D4D4]">
-                <video
-                  key={`up-${localPreviewUrl}`}
-                  src={localPreviewUrl}
-                  muted
-                  playsInline
-                  preload="metadata"
-                  className="w-full h-full object-cover"
-                />
+                {isImageUpload ? (
+                  <img
+                    src={localPreviewUrl}
+                    alt="Selected image preview"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <video
+                    key={`up-${localPreviewUrl}`}
+                    src={localPreviewUrl}
+                    muted
+                    playsInline
+                    preload="metadata"
+                    className="w-full h-full object-cover"
+                  />
+                )}
               </div>
             )}
             <div className="min-w-0 flex-1">
               <p className="text-sm font-semibold text-[#0B3433]">
-                Preview ready · Uploading for export…
+                {isImageUpload
+                  ? 'Preview ready · Saving image…'
+                  : 'Preview ready · Uploading for export…'}
               </p>
               <p className="text-xs text-[#546B70] mt-0.5 tabular-nums">
                 {uploadProgress < 100
                   ? `You can start editing now · ${uploadProgress}% transferred`
-                  : 'Finishing quick codec & audio check…'}
+                  : isImageUpload
+                    ? 'Preparing high-resolution image for export…'
+                    : 'Finishing quick codec & audio check…'}
               </p>
             </div>
           </div>
@@ -126,6 +159,34 @@ export function UploadPanel({
               className="h-full bg-[#176B68] transition-[width] duration-150 ease-out"
               style={{ width: `${Math.max(4, uploadProgress)}%` }}
             />
+          </div>
+        </div>
+      ) : image ? (
+        <div className="border border-[#D4DFDF] bg-[#F7F9F9] rounded-lg overflow-hidden">
+          <div className="flex items-start gap-3.5 p-3.5">
+            <div className="w-24 h-16 bg-[#071F24] rounded-md overflow-hidden shrink-0 border border-[#C6D4D4] flex items-center justify-center">
+              <img
+                src={localPreviewUrl || image.previewUrl}
+                alt={image.originalName}
+                className="w-full h-full object-cover"
+              />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-sm font-semibold text-[#0D2024]">
+                <ImageIcon className="w-4 h-4 text-[#176B68] shrink-0" />
+                <span className="truncate">{image.originalName}</span>
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#475569] tabular-nums">
+                <span>{image.width} × {image.height}</span>
+                <span aria-hidden="true" className="text-[#94A3B8]">·</span>
+                <span className="uppercase font-mono text-[11px]">{image.format}</span>
+                <span aria-hidden="true" className="text-[#94A3B8]">·</span>
+                <span>{formatBytes(image.sizeBytes)}</span>
+              </div>
+              <p className="mt-1.5 text-[11px] font-medium text-[#176B68]">
+                Image mode active · Exports crisp PNG or JPG with your broadcast frame
+              </p>
+            </div>
           </div>
         </div>
       ) : video ? (
@@ -226,10 +287,10 @@ export function UploadPanel({
             <UploadCloud className="w-6 h-6" />
           </div>
           <p className="text-sm font-semibold text-[#0D2024]">
-            Click to upload or drag any video here
+            Click to upload or drag a video or image
           </p>
           <p className="text-xs text-[#546B70] mt-1">
-            Supports phone HDR/vertical videos, camera footage, screen recordings &amp; more
+            MP4, MOV, MKV, WebM, AVI &amp; JPG, PNG, WebP, GIF, AVIF
           </p>
         </button>
       )}

@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Clapperboard } from 'lucide-react';
+import { Clapperboard, Image as ImageIcon } from 'lucide-react';
 import {
   DEFAULT_BROADCAST_CONFIG,
   DEFAULT_LOGO_ASPECT,
   DEFAULT_LOGO_URL,
   DEFAULT_SOCIAL_LINKS,
   type BroadcastConfig,
+  type ImageMetadata,
+  type ImageOutputFormat,
   type RenderJobInfo,
   type SocialLinkItem,
   type VideoMetadata,
@@ -18,6 +20,20 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
 const DRAFT_STORAGE_KEY = 'ful-insight-tv-studio-config-v5';
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.tif', '.tiff']);
+
+function isImageFile(file: File): boolean {
+  if (file.type && file.type.startsWith('image/')) {
+    return true;
+  }
+  const lower = file.name.toLowerCase();
+  const dot = lower.lastIndexOf('.');
+  return dot >= 0 && IMAGE_EXTENSIONS.has(lower.slice(dot));
+}
+
+function isSvgFile(file: File): boolean {
+  return file.type === 'image/svg+xml' || file.name.toLowerCase().endsWith('.svg');
+}
 
 function loadSavedConfig(): BroadcastConfig {
   try {
@@ -69,7 +85,10 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<StudioSectionId>('media');
   const [maxVideoBytes, setMaxVideoBytes] = useState<number>(500 * 1024 * 1024);
   const [video, setVideo] = useState<VideoMetadata | null>(null);
+  const [image, setImage] = useState<ImageMetadata | null>(null);
+  const [imageFormat, setImageFormat] = useState<ImageOutputFormat>('png');
   const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null);
+  const [localPreviewKind, setLocalPreviewKind] = useState<'video' | 'image' | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -88,6 +107,7 @@ export default function App() {
   const pollTimerRef = useRef<number | null>(null);
   const proxyPollRef = useRef<number | null>(null);
   const localBlobRef = useRef<string | null>(null);
+  const uploadXhrRef = useRef<XMLHttpRequest | null>(null);
 
   const clearLocalPreview = useCallback(() => {
     if (localBlobRef.current) {
@@ -95,9 +115,14 @@ export default function App() {
       localBlobRef.current = null;
     }
     setLocalPreviewUrl(null);
+    setLocalPreviewKind(null);
   }, []);
 
   useEffect(() => () => {
+    if (uploadXhrRef.current) {
+      uploadXhrRef.current.abort();
+      uploadXhrRef.current = null;
+    }
     if (localBlobRef.current) {
       URL.revokeObjectURL(localBlobRef.current);
       localBlobRef.current = null;
@@ -239,7 +264,19 @@ export default function App() {
 
   const handleSelectVideo = useCallback(
     (file: File) => {
-      // Immediately create a local blob URL so the user sees & can edit the video with ZERO wait
+      if (isSvgFile(file)) {
+        setUploadError('SVG files are not supported. Please choose a JPG, PNG, WebP, GIF, AVIF, or TIFF image.');
+        return;
+      }
+
+      if (uploadXhrRef.current) {
+        uploadXhrRef.current.abort();
+        uploadXhrRef.current = null;
+      }
+
+      const selectingImage = isImageFile(file);
+
+      // Immediately create a local blob URL so the user sees & can edit the media with ZERO wait
       if (localBlobRef.current) {
         URL.revokeObjectURL(localBlobRef.current);
         localBlobRef.current = null;
@@ -251,7 +288,13 @@ export default function App() {
       } catch {
         nextBlobUrl = null;
       }
+
+      const previousVideoId = video?.videoId ?? null;
+      const previousImageId = image?.imageId ?? null;
+
+      stopPolling();
       setLocalPreviewUrl(nextBlobUrl);
+      setLocalPreviewKind(selectingImage ? 'image' : 'video');
       setPreviewMode('design');
       setJob(null);
       setUploadError(null);
@@ -259,12 +302,22 @@ export default function App() {
       setUploading(true);
       setUploadProgress(0);
 
-      const previousVideoId = video?.videoId ?? null;
+      if (selectingImage) {
+        if (previousVideoId) {
+          setVideo(null);
+          void fetch(`/api/upload/${previousVideoId}`, { method: 'DELETE' }).catch(() => {});
+        }
+      } else if (previousImageId) {
+        setImage(null);
+        void fetch(`/api/upload-image/${previousImageId}`, { method: 'DELETE' }).catch(() => {});
+      }
+
       const formData = new FormData();
-      formData.append('video', file);
+      formData.append(selectingImage ? 'image' : 'video', file);
 
       const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/api/upload');
+      uploadXhrRef.current = xhr;
+      xhr.open('POST', selectingImage ? '/api/upload-image' : '/api/upload');
 
       xhr.upload.onprogress = (event) => {
         if (event.lengthComputable && event.total > 0) {
@@ -273,20 +326,40 @@ export default function App() {
       };
 
       xhr.onload = () => {
+        if (uploadXhrRef.current !== xhr) return;
+        uploadXhrRef.current = null;
         setUploading(false);
         try {
-          const payload = JSON.parse(xhr.responseText || '{}') as VideoMetadata & { error?: string };
-          if (xhr.status >= 200 && xhr.status < 300 && payload.videoId) {
-            if (previousVideoId) {
-              void fetch(`/api/upload/${previousVideoId}`, { method: 'DELETE' }).catch(() => {});
+          if (selectingImage) {
+            const payload = JSON.parse(xhr.responseText || '{}') as ImageMetadata & { error?: string };
+            if (xhr.status >= 200 && xhr.status < 300 && payload.imageId) {
+              if (previousImageId) {
+                void fetch(`/api/upload-image/${previousImageId}`, { method: 'DELETE' }).catch(() => {});
+              }
+              setImage(payload);
+              setVideo(null);
+              setJob(null);
+              setPreviewMode('design');
+              setUploadProgress(100);
+            } else {
+              clearLocalPreview();
+              setUploadError(payload.error || 'Could not upload the selected image file.');
             }
-            setVideo(payload);
-            setJob(null);
-            setPreviewMode('design');
-            setUploadProgress(100);
           } else {
-            clearLocalPreview();
-            setUploadError(payload.error || 'Could not upload the selected video file.');
+            const payload = JSON.parse(xhr.responseText || '{}') as VideoMetadata & { error?: string };
+            if (xhr.status >= 200 && xhr.status < 300 && payload.videoId) {
+              if (previousVideoId) {
+                void fetch(`/api/upload/${previousVideoId}`, { method: 'DELETE' }).catch(() => {});
+              }
+              setVideo(payload);
+              setImage(null);
+              setJob(null);
+              setPreviewMode('design');
+              setUploadProgress(100);
+            } else {
+              clearLocalPreview();
+              setUploadError(payload.error || 'Could not upload the selected video file.');
+            }
           }
         } catch {
           clearLocalPreview();
@@ -295,29 +368,48 @@ export default function App() {
       };
 
       xhr.onerror = () => {
+        if (uploadXhrRef.current !== xhr) return;
+        uploadXhrRef.current = null;
         setUploading(false);
         clearLocalPreview();
         setUploadError('Upload failed due to a network error. Please try again.');
       };
 
+      xhr.onabort = () => {
+        if (uploadXhrRef.current === xhr) {
+          uploadXhrRef.current = null;
+        }
+      };
+
       xhr.send(formData);
     },
-    [clearLocalPreview, video]
+    [clearLocalPreview, image?.imageId, stopPolling, video?.videoId]
   );
 
   const handleRemoveVideo = useCallback(() => {
+    if (uploadXhrRef.current) {
+      uploadXhrRef.current.abort();
+      uploadXhrRef.current = null;
+    }
     clearLocalPreview();
-    if (!video) return;
-    const id = video.videoId;
     stopPolling();
+    const vid = video?.videoId ?? null;
+    const imgId = image?.imageId ?? null;
     setVideo(null);
+    setImage(null);
     setJob(null);
+    setUploading(false);
     setRenderError(null);
     setUploadError(null);
     setUploadProgress(0);
     setPreviewMode('design');
-    void fetch(`/api/upload/${id}`, { method: 'DELETE' }).catch(() => {});
-  }, [clearLocalPreview, stopPolling, video]);
+    if (vid) {
+      void fetch(`/api/upload/${vid}`, { method: 'DELETE' }).catch(() => {});
+    }
+    if (imgId) {
+      void fetch(`/api/upload-image/${imgId}`, { method: 'DELETE' }).catch(() => {});
+    }
+  }, [clearLocalPreview, image?.imageId, stopPolling, video?.videoId]);
 
   const handleUploadLogo = useCallback(
     async (file: File) => {
@@ -360,7 +452,34 @@ export default function App() {
   }, [config.logoId]);
 
   const handleGenerate = useCallback(async () => {
-    if (!video || isRendering) return;
+    if (isRendering) return;
+
+    if (image && !video) {
+      setRenderError(null);
+      setStartingJob(true);
+      try {
+        const res = await fetch('/api/generate-image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ imageId: image.imageId, config, format: imageFormat }),
+        });
+        const data = (await res.json()) as RenderJobInfo & { error?: string };
+        if (!res.ok || !data.jobId) {
+          setRenderError(data.error || 'Could not generate the framed image.');
+          return;
+        }
+        setJob(data);
+        setPreviewMode('output');
+        void fetchRecentJobs();
+      } catch {
+        setRenderError('Network error while generating the framed image. Please try again.');
+      } finally {
+        setStartingJob(false);
+      }
+      return;
+    }
+
+    if (!video) return;
     setRenderError(null);
     setStartingJob(true);
     setPreviewMode('design');
@@ -383,7 +502,7 @@ export default function App() {
     } finally {
       setStartingJob(false);
     }
-  }, [config, isRendering, pollJobStatus, video]);
+  }, [config, fetchRecentJobs, image, imageFormat, isRendering, pollJobStatus, video]);
 
   const handleCancel = useCallback(async () => {
     if (!job?.jobId) return;
@@ -422,8 +541,11 @@ export default function App() {
     [job?.jobId]
   );
 
+  const isImageMode = Boolean(image && !video);
+  const hasSourceMedia = Boolean(video || image);
+
   const handleHeaderAction = () => {
-    if (video && !isRendering) {
+    if (hasSourceMedia && !isRendering) {
       void handleGenerate();
       document.getElementById('export')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } else {
@@ -457,8 +579,12 @@ export default function App() {
               onClick={handleHeaderAction}
               className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs font-bold text-white bg-[#176B68] hover:bg-[#1E827E] border border-[#B58A5A]/45 rounded-lg transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
             >
-              <Clapperboard className="w-3.5 h-3.5" />
-              {video ? 'Generate Video' : 'Upload Video'}
+              {isImageMode ? (
+                <ImageIcon className="w-3.5 h-3.5" />
+              ) : (
+                <Clapperboard className="w-3.5 h-3.5" />
+              )}
+              {isImageMode ? 'Generate Image' : video ? 'Generate Video' : 'Upload Media'}
             </button>
           </div>
         </div>
@@ -470,7 +596,7 @@ export default function App() {
           {/* Column 1: Dedicated Category Navigation Rail */}
           <StudioSidebar
             activeSection={activeSection}
-            hasVideo={Boolean(video)}
+            hasVideo={Boolean(video || image || localPreviewUrl)}
             onSelect={(sec) => {
               setActiveSection(sec);
             }}
@@ -481,7 +607,10 @@ export default function App() {
             activeSection={activeSection}
             config={config}
             video={video}
+            image={image}
             localPreviewUrl={localPreviewUrl}
+            localPreviewKind={localPreviewKind}
+            imageFormat={imageFormat}
             uploading={uploading}
             uploadProgress={uploadProgress}
             uploadError={uploadError}
@@ -492,6 +621,7 @@ export default function App() {
             logoError={logoError}
             onSelectSection={setActiveSection}
             onChange={handleConfigChange}
+            onChangeImageFormat={setImageFormat}
             onSelectVideo={handleSelectVideo}
             onRemoveVideo={handleRemoveVideo}
             onUploadLogo={handleUploadLogo}
@@ -504,7 +634,9 @@ export default function App() {
             <BroadcastPreview
               config={config}
               video={video}
+              image={image}
               localPreviewUrl={localPreviewUrl}
+              localPreviewKind={localPreviewKind}
               uploading={uploading}
               uploadProgress={uploadProgress}
               logoPreviewUrl={logoPreviewUrl}
@@ -516,12 +648,15 @@ export default function App() {
 
             <RenderBar
               video={video}
+              image={image}
+              imageFormat={imageFormat}
               job={job}
               recentJobs={recentJobs}
               quality={config.quality}
               starting={startingJob}
               error={renderError}
               onGenerate={() => void handleGenerate()}
+              onChangeImageFormat={setImageFormat}
               onCancel={() => void handleCancel()}
               onSelectRecentJob={handleSelectRecentJob}
               onDeleteRecentJob={(id) => void handleDeleteRecentJob(id)}
