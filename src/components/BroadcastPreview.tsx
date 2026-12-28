@@ -53,6 +53,7 @@ interface BroadcastPreviewProps {
   logoAspect?: number;
   previewMode: PreviewMode;
   completedJob: RenderJobInfo | null;
+  cachedJobUrl?: string | null;
   onChangeMode: (mode: PreviewMode) => void;
 }
 
@@ -68,6 +69,7 @@ export function BroadcastPreview({
   logoAspect,
   previewMode,
   completedJob,
+  cachedJobUrl = null,
   onChangeMode,
 }: BroadcastPreviewProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -80,6 +82,20 @@ export function BroadcastPreview({
   const [localDurationSec, setLocalDurationSec] = useState(0);
   const [localPlaybackFailed, setLocalPlaybackFailed] = useState(false);
   const [serverPlaybackError, setServerPlaybackError] = useState(false);
+  const [streamFallbackReady, setStreamFallbackReady] = useState(false);
+
+  const isPrefetchableJob = Boolean(
+    completedJob &&
+      (!completedJob.outputSizeBytes || completedJob.outputSizeBytes <= 60 * 1024 * 1024)
+  );
+
+  useEffect(() => {
+    setStreamFallbackReady(false);
+    if (!completedJob || cachedJobUrl || !isPrefetchableJob) return;
+    const waitMs = completedJob.mediaType === 'image' ? 2500 : 8000;
+    const timer = window.setTimeout(() => setStreamFallbackReady(true), waitMs);
+    return () => window.clearTimeout(timer);
+  }, [completedJob?.jobId, completedJob?.mediaType, cachedJobUrl, isPrefetchableJob]);
 
   const activeLogoUrl = logoPreviewUrl || DEFAULT_LOGO_URL;
   const activeLogoAspect = logoPreviewUrl ? (logoAspect ?? 1) : DEFAULT_LOGO_ASPECT;
@@ -300,15 +316,25 @@ export function BroadcastPreview({
           style={{ aspectRatio: `${layout.canvasW} / ${layout.canvasH}`, backgroundColor: frameBgColor }}
         >
           {showRendered ? (
-            completedIsImage ? (
+            !cachedJobUrl && isPrefetchableJob && !streamFallbackReady ? (
+              <div className="w-full h-full flex flex-col items-center justify-center bg-[#071F24] text-white px-6 text-center">
+                <Loader2 className="w-7 h-7 animate-spin text-[#B58A5A] mb-2.5" />
+                <p className="text-sm font-semibold text-white/95">
+                  {completedIsImage ? 'Loading finished image…' : 'Preparing instant playback & download…'}
+                </p>
+                <p className="text-xs text-white/60 mt-1">
+                  Transferring once at full speed for zero wait
+                </p>
+              </div>
+            ) : completedIsImage ? (
               <img
-                src={completedJob.streamUrl!}
+                src={cachedJobUrl || completedJob.streamUrl!}
                 alt={completedJob.outputFileName || 'Rendered broadcast image'}
                 className="w-full h-full object-contain bg-black"
               />
             ) : (
               <RenderedVideoPlayer
-                streamUrl={completedJob.streamUrl!}
+                streamUrl={cachedJobUrl || completedJob.streamUrl!}
                 downloadUrl={completedJob.downloadUrl}
                 fileName={completedJob.outputFileName || 'FUL-Insight-TV.mp4'}
               />

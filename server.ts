@@ -1099,8 +1099,9 @@ async function createApp() {
     const mime = job.outputFormat === 'jpg' ? 'image/jpeg' : 'image/png';
     res.setHeader('Content-Type', mime);
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.setHeader('Cache-Control', 'private, max-age=3600');
-    const stream = fs.createReadStream(job.outputPath, { highWaterMark: 256 * 1024 });
+    const stream = fs.createReadStream(job.outputPath, { highWaterMark: 1024 * 1024 });
     stream.on('error', () => {
       if (!res.headersSent) res.status(500).end();
       else res.destroy();
@@ -1130,13 +1131,14 @@ async function createApp() {
     const stat = fs.statSync(job.outputPath);
     res.setHeader('Content-Type', contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
     res.setHeader(
       'Content-Disposition',
       `attachment; filename="${fileName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`
     );
     res.setHeader('Content-Length', stat.size);
-    const stream = fs.createReadStream(job.outputPath, { highWaterMark: 256 * 1024 });
+    const stream = fs.createReadStream(job.outputPath, { highWaterMark: 1024 * 1024 });
     stream.on('error', () => {
       if (!res.headersSent) res.status(500).end();
       else res.destroy();

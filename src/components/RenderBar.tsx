@@ -44,6 +44,7 @@ interface RenderBarProps {
   onCancel: () => void;
   onSelectRecentJob: (selected: RenderJobInfo) => void;
   onDeleteRecentJob: (jobId: string) => void;
+  onJobBlobReady?: (jobId: string | null, blobUrl: string | null) => void;
 }
 
 function getJobFormat(target: RenderJobInfo): VerifiedMediaFormat {
@@ -67,6 +68,7 @@ export function RenderBar({
   onCancel,
   onSelectRecentJob,
   onDeleteRecentJob,
+  onJobBlobReady,
 }: RenderBarProps) {
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
@@ -142,6 +144,7 @@ export function RenderBar({
         const entry = { jobId: target.jobId, ...fetched };
         cachedBlobRef.current = entry;
         setCachedReadyId(target.jobId);
+        onJobBlobReady?.(target.jobId, entry.url);
         return entry;
       })
       .finally(() => {
@@ -163,6 +166,7 @@ export function RenderBar({
     if (job.outputSizeBytes && job.outputSizeBytes > 60 * 1024 * 1024) return;
     if (cachedBlobRef.current?.jobId === job.jobId) {
       setCachedReadyId(job.jobId);
+      onJobBlobReady?.(job.jobId, cachedBlobRef.current.url);
       return;
     }
     if (inflightRef.current?.jobId === job.jobId) return;
@@ -490,6 +494,7 @@ export function RenderBar({
                           URL.revokeObjectURL(cachedBlobRef.current.url);
                           cachedBlobRef.current = null;
                           setCachedReadyId((prev) => (prev === item.jobId ? null : prev));
+                          onJobBlobReady?.(null, null);
                         }
                         onDeleteRecentJob(item.jobId);
                       }}

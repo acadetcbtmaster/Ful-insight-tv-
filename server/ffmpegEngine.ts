@@ -423,40 +423,35 @@ function buildFilterGraph(
 
   filterParts.push(`[0:v]${srcSteps.join(',')}[srcnorm]`);
 
-  // 2. Canvas base (infinite color source trimmed by main video stream end)
-  filterParts.push(`color=c=${frameBgHex}:s=${canvasW}x${canvasH}:r=${opts.outputFps}[base_inf]`);
-
-  // 3. Video placement inside videoBox without distortion (Lanczos on foreground crispness,
-  // fast downscaled Gaussian blur on fit-blur background for 8-15x faster rendering)
+  // 2. Video placement inside videoBox without distortion.
+  // Using `pad` instead of a synthetic `color=c=...` stream eliminates an entire
+  // full-resolution video generator + alpha overlay pass on EVERY frame!
   if (config.videoFit === 'fill-crop') {
     filterParts.push(
-      `[srcnorm]scale=${videoBox.w}:${videoBox.h}:force_original_aspect_ratio=increase:flags=lanczos,crop=${videoBox.w}:${videoBox.h},setsar=1[fgvid]`
+      `[srcnorm]scale=${videoBox.w}:${videoBox.h}:force_original_aspect_ratio=increase:flags=bilinear,crop=${videoBox.w}:${videoBox.h},pad=${canvasW}:${canvasH}:${videoBox.x}:${videoBox.y}:color=${frameBgHex},setsar=1[stage1]`
     );
-    filterParts.push(`[base_inf][fgvid]overlay=${videoBox.x}:${videoBox.y}:shortest=1[stage1]`);
   } else if (config.videoFit === 'fit-blur') {
     filterParts.push(`[srcnorm]split=2[vbg_in][vfg_in]`);
-    const blurW = Math.max(120, Math.round(videoBox.w / 6 / 2) * 2);
-    const blurH = Math.max(120, Math.round(videoBox.h / 6 / 2) * 2);
-    const blurSigma = Math.max(4, Math.round(Math.min(blurW, blurH) * 0.032));
+    const blurW = Math.max(96, Math.round(videoBox.w / 8 / 2) * 2);
+    const blurH = Math.max(96, Math.round(videoBox.h / 8 / 2) * 2);
+    const blurSigma = Math.max(3, Math.round(Math.min(blurW, blurH) * 0.035));
     filterParts.push(
-      `[vbg_in]scale=${blurW}:${blurH}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=${blurW}:${blurH},gblur=sigma=${blurSigma},eq=brightness=-0.16:saturation=0.88,scale=${videoBox.w}:${videoBox.h}:flags=bilinear,setsar=1[vbg]`
+      `[vbg_in]scale=${blurW}:${blurH}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=${blurW}:${blurH},gblur=sigma=${blurSigma},eq=brightness=-0.16:saturation=0.88,scale=${videoBox.w}:${videoBox.h}:flags=fast_bilinear,setsar=1[vbg]`
     );
     filterParts.push(
-      `[vfg_in]scale=${videoBox.w}:${videoBox.h}:force_original_aspect_ratio=decrease:flags=lanczos,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[vfg]`
+      `[vfg_in]scale=${videoBox.w}:${videoBox.h}:force_original_aspect_ratio=decrease:flags=bilinear,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[vfg]`
     );
-    filterParts.push(`[vbg][vfg]overlay=(W-w)/2:(H-h)/2:eof_action=repeat[fgvid]`);
-    filterParts.push(`[base_inf][fgvid]overlay=${videoBox.x}:${videoBox.y}:shortest=1[stage1]`);
+    filterParts.push(
+      `[vbg][vfg]overlay=(W-w)/2:(H-h)/2:eof_action=repeat,pad=${canvasW}:${canvasH}:${videoBox.x}:${videoBox.y}:color=${frameBgHex}[stage1]`
+    );
   } else {
-    // fit-solid: clean centered video inside solid dark matte
+    // fit-solid: clean centered video padded straight into solid dark matte (zero extra overlay)
     filterParts.push(
-      `[srcnorm]scale=${videoBox.w}:${videoBox.h}:force_original_aspect_ratio=decrease:flags=lanczos,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[fgvid]`
-    );
-    filterParts.push(
-      `[base_inf][fgvid]overlay=${videoBox.x}+(${videoBox.w}-w)/2:${videoBox.y}+(${videoBox.h}-h)/2:shortest=1[stage1]`
+      `[srcnorm]scale=${videoBox.w}:${videoBox.h}:force_original_aspect_ratio=decrease:flags=bilinear,scale=trunc(iw/2)*2:trunc(ih/2)*2,pad=${canvasW}:${canvasH}:(${canvasW}-iw)/2:${videoBox.y}+(${videoBox.h}-ih)/2:color=${frameBgHex},setsar=1[stage1]`
     );
   }
 
-  // 4. Composite single-frame broadcast overlay PNG once (eof_action=repeat keeps it locked
+  // 3. Composite single-frame broadcast overlay PNG once (eof_action=repeat keeps it locked
   // across the entire video duration without re-decoding PNG bytes on every frame).
   if (hasTicker && tickerTrack) {
     filterParts.push(`[stage1][1:v]overlay=0:0:eof_action=repeat[stage_framed]`);
@@ -465,14 +460,15 @@ function buildFilterGraph(
     const trackW = tickerTrack.w;
     const trackH = tickerTrack.h;
     const cycleW = trackW + tickerStripWidth;
-    // Animate ticker strictly within its own transparent window matching tickerTrack
-    filterParts.push(`color=c=0xFFFFFF00:s=${trackW}x${trackH}:r=${opts.outputFps},format=rgba[tkbg]`);
+    const innerH = Math.max(10, trackH - 2);
+    // Animate ticker strictly within its own solid light strip window (matches buildOverlaySvg #F6F7F6)
+    filterParts.push(`color=c=0xF6F7F6:s=${trackW}x${innerH}:r=${opts.outputFps},format=yuv420p[tkbg]`);
     filterParts.push(`[2:v]format=rgba[tkstrip]`);
     filterParts.push(
-      `[tkbg][tkstrip]overlay=x='${trackW}-mod(t*${speed}\\,${cycleW})':y=0:format=auto:eof_action=repeat[tk_win]`
+      `[tkbg][tkstrip]overlay=x='${trackW}-mod(t*${speed}\\,${cycleW})':y=-2:eof_action=repeat[tk_win]`
     );
     filterParts.push(
-      `[stage_framed][tk_win]overlay=x=${tickerTrack.x}:y=${tickerTrack.y}:shortest=1,format=yuv420p[vout]`
+      `[stage_framed][tk_win]overlay=x=${tickerTrack.x}:y=${tickerTrack.y + 2}:shortest=1,format=yuv420p[vout]`
     );
   } else {
     filterParts.push(`[stage1][1:v]overlay=0:0:eof_action=repeat,format=yuv420p[vout]`);
@@ -559,7 +555,6 @@ function executeFfmpegAttempt(
       '-profile:v', 'high',
       '-level', '4.1',
       '-g', String(opts.outputFps * 2),
-      '-bf', '2',
       '-preset', profile.preset,
       '-crf', String(profile.crf),
       '-maxrate', profile.maxrate,

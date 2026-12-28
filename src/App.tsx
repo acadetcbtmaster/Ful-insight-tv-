@@ -99,6 +99,7 @@ export default function App() {
   const [logoError, setLogoError] = useState<string | null>(null);
 
   const [job, setJob] = useState<RenderJobInfo | null>(null);
+  const [cachedJobMedia, setCachedJobMedia] = useState<{ jobId: string; url: string } | null>(null);
   const [recentJobs, setRecentJobs] = useState<RenderJobInfo[]>([]);
   const [startingJob, setStartingJob] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
@@ -245,7 +246,7 @@ export default function App() {
       void tick();
       pollTimerRef.current = window.setInterval(() => {
         void tick();
-      }, 650);
+      }, 250);
     },
     [fetchRecentJobs, stopPolling]
   );
@@ -643,6 +644,11 @@ export default function App() {
               logoAspect={logoAspect}
               previewMode={previewMode}
               completedJob={job?.status === 'completed' ? job : null}
+              cachedJobUrl={
+                job?.status === 'completed' && cachedJobMedia?.jobId === job.jobId
+                  ? cachedJobMedia.url
+                  : null
+              }
               onChangeMode={setPreviewMode}
             />
 
@@ -660,6 +666,9 @@ export default function App() {
               onCancel={() => void handleCancel()}
               onSelectRecentJob={handleSelectRecentJob}
               onDeleteRecentJob={(id) => void handleDeleteRecentJob(id)}
+              onJobBlobReady={(jobId, blobUrl) =>
+                setCachedJobMedia(jobId && blobUrl ? { jobId, url: blobUrl } : null)
+              }
             />
           </div>
         </div>

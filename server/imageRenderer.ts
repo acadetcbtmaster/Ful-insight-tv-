@@ -1,6 +1,5 @@
 import fs from 'node:fs/promises';
-import path from 'node:path';
-import sharp, { type OverlayOptions } from 'sharp';
+import sharp, { type OutputInfo, type OverlayOptions } from 'sharp';
 import {
   BRAND_COLORS,
   DEFAULT_LOGO_ASPECT,
@@ -12,8 +11,7 @@ import {
   type ImageOutputFormat,
 } from '../src/shared/broadcast.ts';
 import { prepareBroadcastEmojiRenderOptions } from './emojiAssets.ts';
-
-const OFFICIAL_LOGO_PATH = path.resolve(process.cwd(), 'public', 'assets', 'ful-insight-tv-logo.png');
+import { loadNormalizedLogo } from './broadcastRenderer.ts';
 
 export interface RenderedImageResult {
   width: number;
@@ -33,9 +31,8 @@ function parseHexRgb(hex: string): { r: number; g: number; b: number; alpha: num
 
 /**
  * Renders any uploaded image inside the full FUL Insight TV broadcast frame
- * (official logo, broadcast mode plate, lower-third, episode card, multi-platform
- * social icons & scaled handles, optional static ticker bar) into a high-resolution
- * PNG or JPEG matching the live Broadcast Monitor pixel-for-pixel.
+ * using pure raw in-memory compositing (zero intermediate PNG encode/decode overhead)
+ * and exact 72 DPI SVG rasterization for near-instant PNG or JPEG output.
  */
 export async function renderFramedImage(
   sourceImagePath: string,
@@ -44,133 +41,179 @@ export async function renderFramedImage(
   format: ImageOutputFormat,
   uploadedLogoPath: string | null
 ): Promise<RenderedImageResult> {
-  // 1. Load official transparent FUL Insight TV logo or custom uploaded logo
-  const sourceLogoPath = uploadedLogoPath || OFFICIAL_LOGO_PATH;
-  let logoDataUri: string | null = null;
-  let logoAspect = uploadedLogoPath ? 1.0 : DEFAULT_LOGO_ASPECT;
+  // 1. Load cached official logo or custom uploaded logo + prepare color emoji assets in parallel
+  const [logoInfo, emojiOpts, srcRotatedRaw] = await Promise.all([
+    loadNormalizedLogo(uploadedLogoPath),
+    prepareBroadcastEmojiRenderOptions(config),
+    sharp(sourceImagePath).rotate().toBuffer(),
+  ]);
 
-  try {
-    const logoBuf = await sharp(sourceLogoPath)
-      .rotate()
-      .resize(1400, 600, { fit: 'inside', withoutEnlargement: true })
-      .png({ compressionLevel: 1 })
-      .toBuffer();
-    const logoMeta = await sharp(logoBuf).metadata();
-    if (logoMeta.width && logoMeta.height && logoMeta.height > 0) {
-      logoAspect = logoMeta.width / logoMeta.height;
-    }
-    logoDataUri = `data:image/png;base64,${logoBuf.toString('base64')}`;
-  } catch {
-    logoDataUri = null;
-  }
+  const logoDataUri = logoInfo?.dataUri ?? null;
+  const logoAspect = logoInfo?.aspect ?? (uploadedLogoPath ? 1.0 : DEFAULT_LOGO_ASPECT);
 
   // 2. Compute exact broadcast canvas layout matching live preview & MP4 export
   const layout = computeBroadcastLayout(config, { logoAspect });
   const { canvasW, canvasH, videoBox, videoCornerRadius, tickerTrack } = layout;
   const frameBgRgb = parseHexRgb(config.frameBgColor);
 
-  // 3. Prepare source photo buffer inside videoBox according to videoFit mode
-  const srcRotatedBuf = await sharp(sourceImagePath).rotate().toBuffer();
-  let stageMediaBuf: Buffer;
+  // 3. Build stage media buffer + frame overlay + optional ticker strip IN PARALLEL using raw RGBA
+  const buildStageMedia = async (): Promise<OverlayOptions> => {
+    let rawMedia: { data: Buffer; info: OutputInfo };
 
-  if (config.videoFit === 'fill-crop') {
-    stageMediaBuf = await sharp(srcRotatedBuf)
-      .resize(videoBox.w, videoBox.h, { fit: 'cover', position: 'centre' })
-      .png({ compressionLevel: 1 })
-      .toBuffer();
-  } else if (config.videoFit === 'fit-blur') {
-    const blurW = Math.max(120, Math.round(videoBox.w / 6));
-    const blurH = Math.max(120, Math.round(videoBox.h / 6));
-    const bgBlurred = await sharp(srcRotatedBuf)
-      .resize(blurW, blurH, { fit: 'cover', position: 'centre' })
-      .blur(8)
-      .modulate({ brightness: 0.72, saturation: 0.88 })
-      .resize(videoBox.w, videoBox.h, { fit: 'fill' })
-      .png({ compressionLevel: 1 })
-      .toBuffer();
+    if (config.videoFit === 'fill-crop') {
+      rawMedia = await sharp(srcRotatedRaw)
+        .resize(videoBox.w, videoBox.h, { fit: 'cover', position: 'centre', kernel: 'lanczos2' })
+        .ensureAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+    } else if (config.videoFit === 'fit-blur') {
+      const blurW = Math.max(96, Math.round(videoBox.w / 8));
+      const blurH = Math.max(96, Math.round(videoBox.h / 8));
+      const [bgBlurred, fgFitted] = await Promise.all([
+        sharp(srcRotatedRaw)
+          .resize(blurW, blurH, { fit: 'cover', position: 'centre', kernel: 'nearest' })
+          .blur(6)
+          .modulate({ brightness: 0.72, saturation: 0.88 })
+          .resize(videoBox.w, videoBox.h, { fit: 'fill', kernel: 'cubic' })
+          .ensureAlpha()
+          .raw()
+          .toBuffer({ resolveWithObject: true }),
+        sharp(srcRotatedRaw)
+          .resize(videoBox.w, videoBox.h, { fit: 'inside', withoutEnlargement: false, kernel: 'lanczos2' })
+          .ensureAlpha()
+          .raw()
+          .toBuffer({ resolveWithObject: true }),
+      ]);
 
-    const fgFitted = await sharp(srcRotatedBuf)
-      .resize(videoBox.w, videoBox.h, { fit: 'inside', withoutEnlargement: false })
-      .toBuffer();
+      rawMedia = await sharp(bgBlurred.data, {
+        raw: { width: bgBlurred.info.width, height: bgBlurred.info.height, channels: 4 },
+      })
+        .composite([
+          {
+            input: fgFitted.data,
+            raw: { width: fgFitted.info.width, height: fgFitted.info.height, channels: 4 },
+            gravity: 'center',
+          },
+        ])
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+    } else {
+      // fit-solid: clean centered photo over solid frameBgColor matte
+      const fgFitted = await sharp(srcRotatedRaw)
+        .resize(videoBox.w, videoBox.h, { fit: 'inside', withoutEnlargement: false, kernel: 'lanczos2' })
+        .ensureAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
 
-    stageMediaBuf = await sharp(bgBlurred)
-      .composite([{ input: fgFitted, gravity: 'center' }])
-      .png({ compressionLevel: 1 })
-      .toBuffer();
-  } else {
-    // fit-solid: clean centered photo over solid frameBgColor matte
-    const fgFitted = await sharp(srcRotatedBuf)
-      .resize(videoBox.w, videoBox.h, { fit: 'inside', withoutEnlargement: false })
-      .toBuffer();
+      rawMedia = await sharp({
+        create: {
+          width: videoBox.w,
+          height: videoBox.h,
+          channels: 4,
+          background: frameBgRgb,
+        },
+      })
+        .composite([
+          {
+            input: fgFitted.data,
+            raw: { width: fgFitted.info.width, height: fgFitted.info.height, channels: 4 },
+            gravity: 'center',
+          },
+        ])
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+    }
 
-    stageMediaBuf = await sharp({
-      create: {
-        width: videoBox.w,
-        height: videoBox.h,
-        channels: 4,
-        background: frameBgRgb,
-      },
-    })
-      .composite([{ input: fgFitted, gravity: 'center' }])
-      .png({ compressionLevel: 1 })
-      .toBuffer();
-  }
+    // Apply clean rounded corners mask for Rounded Studio (modern-glass) frames
+    if (videoCornerRadius > 0) {
+      const r = Math.min(videoCornerRadius, Math.floor(Math.min(videoBox.w, videoBox.h) / 2));
+      const maskSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${videoBox.w}" height="${videoBox.h}"><rect x="0" y="0" width="${videoBox.w}" height="${videoBox.h}" rx="${r}" ry="${r}" fill="#FFFFFF"/></svg>`;
+      const maskRaw = await sharp(Buffer.from(maskSvg), { density: 72 })
+        .ensureAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
 
-  // Apply clean rounded corners mask for Rounded Studio (modern-glass) frames
-  if (videoCornerRadius > 0) {
-    const r = Math.min(videoCornerRadius, Math.floor(Math.min(videoBox.w, videoBox.h) / 2));
-    const maskSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${videoBox.w}" height="${videoBox.h}"><rect x="0" y="0" width="${videoBox.w}" height="${videoBox.h}" rx="${r}" ry="${r}" fill="#FFFFFF"/></svg>`;
-    const maskBuf = await sharp(Buffer.from(maskSvg)).png().toBuffer();
-    stageMediaBuf = await sharp(stageMediaBuf)
+      rawMedia = await sharp(rawMedia.data, {
+        raw: { width: rawMedia.info.width, height: rawMedia.info.height, channels: 4 },
+      })
+        .composite([
+          {
+            input: maskRaw.data,
+            raw: { width: maskRaw.info.width, height: maskRaw.info.height, channels: 4 },
+            blend: 'dest-in',
+          },
+        ])
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+    }
+
+    return {
+      input: rawMedia.data,
+      raw: { width: rawMedia.info.width, height: rawMedia.info.height, channels: 4 },
+      left: videoBox.x,
+      top: videoBox.y,
+    };
+  };
+
+  const buildFrameOverlay = async (): Promise<OverlayOptions> => {
+    const frameSvg = buildOverlaySvg(config, layout, {
+      logoDataUri,
+      logoAspect,
+      omitTickerMotionText: true,
+      resolveEmojiUri: emojiOpts.resolveEmojiUri,
+      measureTextWidth: emojiOpts.measureTextWidth,
+    });
+    const frameRaw = await sharp(Buffer.from(frameSvg), { density: 72 })
+      .resize(canvasW, canvasH, { fit: 'fill' })
       .ensureAlpha()
-      .composite([{ input: maskBuf, blend: 'dest-in' }])
-      .png({ compressionLevel: 1 })
-      .toBuffer();
-  }
+      .raw()
+      .toBuffer({ resolveWithObject: true });
 
-  // 4. Render full-canvas broadcast frame overlay PNG (exact same SVG as video engine, with full-color emojis)
-  const emojiOpts = await prepareBroadcastEmojiRenderOptions(config);
-  const frameSvg = buildOverlaySvg(config, layout, {
-    logoDataUri,
-    logoAspect,
-    omitTickerMotionText: true,
-    resolveEmojiUri: emojiOpts.resolveEmojiUri,
-    measureTextWidth: emojiOpts.measureTextWidth,
-  });
-  const frameOverlayBuf = await sharp(Buffer.from(frameSvg), { density: 96 })
-    .resize(canvasW, canvasH, { fit: 'fill' })
-    .png({ compressionLevel: 1 })
-    .toBuffer();
+    return {
+      input: frameRaw.data,
+      raw: { width: frameRaw.info.width, height: frameRaw.info.height, channels: 4 },
+      left: 0,
+      top: 0,
+    };
+  };
 
-  const composites: OverlayOptions[] = [
-    { input: stageMediaBuf, left: videoBox.x, top: videoBox.y },
-    { input: frameOverlayBuf, left: 0, top: 0 },
-  ];
-
-  // 5. Optional static ticker text cropped cleanly into the ticker track window
-  if (tickerTrack && config.tickerEnabled && config.tickerText.trim().length > 0) {
+  const buildStaticTicker = async (): Promise<OverlayOptions | null> => {
+    if (!tickerTrack || !config.tickerEnabled || config.tickerText.trim().length === 0) {
+      return null;
+    }
     const tickerData = buildTickerStripSvg(config, layout, {
       resolveEmojiUri: emojiOpts.resolveEmojiUri,
       measureTextWidth: emojiOpts.measureTextWidth,
     });
-    const fullStripBuf = await sharp(Buffer.from(tickerData.svg), {
-      density: 96,
+    const cropW = Math.min(tickerTrack.w, tickerData.width);
+    const tickerRaw = await sharp(Buffer.from(tickerData.svg), {
+      density: 72,
       limitInputPixels: false,
     })
       .resize(tickerData.width, tickerTrack.h, { fit: 'fill' })
-      .png({ compressionLevel: 1 })
-      .toBuffer();
-
-    const cropW = Math.min(tickerTrack.w, tickerData.width);
-    const croppedStripBuf = await sharp(fullStripBuf)
       .extract({ left: 0, top: 0, width: cropW, height: tickerTrack.h })
-      .png({ compressionLevel: 1 })
-      .toBuffer();
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
 
-    composites.push({ input: croppedStripBuf, left: tickerTrack.x, top: tickerTrack.y });
-  }
+    return {
+      input: tickerRaw.data,
+      raw: { width: tickerRaw.info.width, height: tickerRaw.info.height, channels: 4 },
+      left: tickerTrack.x,
+      top: tickerTrack.y,
+    };
+  };
 
-  // 6. Composite onto full broadcast canvas & encode crisp PNG or high-quality JPG
+  const [stageLayer, overlayLayer, tickerLayer] = await Promise.all([
+    buildStageMedia(),
+    buildFrameOverlay(),
+    buildStaticTicker(),
+  ]);
+
+  const composites: OverlayOptions[] = [stageLayer, overlayLayer];
+  if (tickerLayer) composites.push(tickerLayer);
+
+  // 4. Composite onto full broadcast canvas & encode fast crisp PNG or JPEG
   const tmpOutputPath = `${outputPath}.part.${format === 'jpg' ? 'jpg' : 'png'}`;
   const pipeline = sharp({
     create: {
@@ -184,10 +227,11 @@ export async function renderFramedImage(
   if (format === 'jpg') {
     await pipeline
       .flatten({ background: { r: frameBgRgb.r, g: frameBgRgb.g, b: frameBgRgb.b } })
-      .jpeg({ quality: 93, mozjpeg: true })
+      .jpeg({ quality: 91, chromaSubsampling: '4:4:4' })
       .toFile(tmpOutputPath);
   } else {
-    await pipeline.png({ compressionLevel: 6 }).toFile(tmpOutputPath);
+    // Fast crisp lossless PNG (adaptiveFiltering off + level 2 is ~3-4x faster than level 6)
+    await pipeline.png({ compressionLevel: 2, adaptiveFiltering: false }).toFile(tmpOutputPath);
   }
 
   await fs.rename(tmpOutputPath, outputPath);

@@ -50,7 +50,6 @@ export async function fetchVerifiedMediaBlob(
   const res = await fetch(downloadUrl, {
     method: 'GET',
     credentials: 'include',
-    cache: 'no-store',
   });
 
   if (!res.ok) {
